@@ -2,7 +2,7 @@ import { HttpError, requireUserId } from "../auth";
 import type { Env } from "../env";
 import { decrypt, encrypt, randomBase64Url, sha256Base64Url } from "../crypto";
 import { admins, brandFor, id, str } from "./model";
-import { fields } from "./publishing-model";
+import { fields, PublishingProviderError } from "./publishing-model";
 import { LINKEDIN_SCOPES, linkedinAuth, linkedinApi, linkedinOrganizations, linkedinTokenInfo } from "./publishing-providers";
 import { publicOrigin, socialRedirect } from "./oauth";
 
@@ -39,7 +39,26 @@ export async function linkedInPublishingCallback(request:Request,env:Env):Promis
   const row=await env.DB.prepare("DELETE FROM social_oauth WHERE hash=? AND user_id=? AND expires_at>? RETURNING brand_id,redirect_uri").bind(await sha256Base64Url(state),user,Date.now()).first<{brand_id:string;redirect_uri:string}>();
   if(!row||row.redirect_uri!==`${publicOrigin(env)}${url.pathname}`)return socialRedirect(env,"/publishing?connection=restart_required");await brandFor(env,user,row.brand_id,admins);
   const code=url.searchParams.get("code");if(!code||url.searchParams.has("error"))return socialRedirect(env,`/publishing?brand=${encodeURIComponent(row.brand_id)}&connection=cancelled`);
-  const exchange=await linkedinAuth(env,"accessToken",{grant_type:"authorization_code",code,redirect_uri:row.redirect_uri});if(typeof exchange.access_token!=="string")throw new HttpError(502,"LinkedIn did not return a member authorization token.");const info=await linkedinTokenInfo(env,exchange.access_token);const grantId=id();
-  await env.DB.prepare("INSERT INTO social_grants (id,brand_id,user_id,encrypted,expires_at) VALUES (?,?,?,?,?)").bind(grantId,row.brand_id,user,await encrypt(JSON.stringify({kind:"linkedin_publishing",token:exchange.access_token,...info}),env.TOKEN_ENCRYPTION_KEY),Date.now()+600000).run();
+  let stage: "token_exchange" | "token_validation" | "grant_storage" = "token_exchange";
+  const grantId=id();
+  try{
+    const exchange=await linkedinAuth(env,"accessToken",{grant_type:"authorization_code",code,redirect_uri:row.redirect_uri});
+    if(typeof exchange.access_token!=="string")throw new HttpError(502,"LinkedIn did not return a member authorization token.");
+    stage="token_validation";
+    const info=await linkedinTokenInfo(env,exchange.access_token);
+    stage="grant_storage";
+    const encrypted=await encrypt(JSON.stringify({kind:"linkedin_publishing",token:exchange.access_token,...info}),env.TOKEN_ENCRYPTION_KEY);
+    await env.DB.prepare("INSERT INTO social_grants (id,brand_id,user_id,encrypted,expires_at) VALUES (?,?,?,?,?)").bind(grantId,row.brand_id,user,encrypted,Date.now()+600000).run();
+  }catch(error){
+    // Keep provider response bodies, tokens and callback parameters out of logs.
+    console.warn("LinkedIn publishing callback failed",{
+      stage,
+      status:error instanceof HttpError?error.status:500,
+      providerStatus:error instanceof PublishingProviderError?error.providerStatus:null,
+      providerCode:error instanceof PublishingProviderError?error.code:null,
+    });
+    const params=new URLSearchParams({brand:row.brand_id,connection:"failed"});
+    return socialRedirect(env,"/publishing?"+params.toString());
+  }
   return socialRedirect(env,`/publishing?brand=${encodeURIComponent(row.brand_id)}&linkedinGrant=${encodeURIComponent(grantId)}`);
 }

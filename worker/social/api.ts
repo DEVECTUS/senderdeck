@@ -95,7 +95,11 @@ export async function handleSocial(request: Request, env: Env, defer: (p: Promis
     if ((path === "/api/social/maintenance" || path === "/api/social/maintenance/cloud") && error instanceof HttpError && error.status === 409 && error.message === "Hosted maintenance is already running. Refresh readiness shortly.") {
       return Response.json({error:"Hosted maintenance is already running."}, {status:409,headers:{"cache-control":"no-store","retry-after":"30","x-senderdeck-maintenance-state":"busy"}});
     }
-    if(["/oauth/social/linkedin/callback","/oauth/social/publishing/meta/callback"].includes(path))return socialRedirect(env,"/publishing?connection=failed");
+    if (path === "/oauth/social/linkedin/callback") {
+      console.warn("LinkedIn publishing callback failed", {stage: "request_validation", status: error instanceof HttpError ? error.status : 500});
+      return socialRedirect(env,"/publishing?connection=failed");
+    }
+    if (path === "/oauth/social/publishing/meta/callback") return socialRedirect(env,"/publishing?connection=failed");
     if (["/oauth/social/meta/callback", "/oauth/social/whatsapp/callback"].includes(path)) return socialRedirect(env,`/connect/meta?connection=${error instanceof HttpError&&error.status===401?"restart_required":"failed"}${path.includes("/whatsapp/") ? "&provider=whatsapp" : ""}`);
     return Response.json({error: error instanceof HttpError ? error.message : "The social operation could not be completed."}, {status: error instanceof HttpError ? error.status : 500, headers: {"cache-control": "no-store"}});
   }
