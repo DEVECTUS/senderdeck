@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.40 - 2026-11-19
+
+- Keep readiness for unrelated Meta accounts when saving a verified publishing connection, and immediately record the checked destination against its new grant.
+- Prevent older workspace responses from replacing a newer access check. Refresh actual readiness after failed actions and show read failures instead of stale status.
+- Preserve destination-specific checks, their expiry and the separate duplicate-clearance and reply-approval requirements.
+
 ## Unreleased
 
 - Retry temporary hosted maintenance failures with bounded backoff and document recovery.
