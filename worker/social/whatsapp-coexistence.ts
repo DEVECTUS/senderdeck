@@ -14,7 +14,7 @@ export interface CoexistenceState {
 export function coexistenceSetup(env: Env) {
   return { configured: !!(env.META_APP_ID && env.META_APP_SECRET && env.WHATSAPP_COEXISTENCE_CONFIG_ID),
     appId: env.META_APP_ID || null, configId: env.WHATSAPP_COEXISTENCE_CONFIG_ID || null, graphVersion: GRAPH_VERSION,
-    embeddedSignupVersion: "v4", providerEligibility: "must_be_verified_in_meta", requiredWebhookFields: coexistenceFields,
+    embeddedSignupVersion: "v5" as const, providerEligibility: "must_be_verified_in_meta", requiredWebhookFields: coexistenceFields,
     note: "Use a separate WhatsApp Embedded Signup configuration. A configuration ID does not establish Tech Provider approval or phone eligibility." };
 }
 export function businessPhone(value: unknown) {

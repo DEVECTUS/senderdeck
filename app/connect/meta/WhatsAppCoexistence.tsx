@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 
-type Setup={configured:boolean;appId:string|null;configId:string|null;graphVersion:string};
+type Setup={configured:boolean;appId:string|null;configId:string|null;graphVersion:string;embeddedSignupVersion:"v5"};
 type Session=Setup&{state:string;expectedPhone:string};
 type Result={accountId?:string;queuedEvents:number;coexistence:{status:string;contacts_state:string;history_state:string;history_progress:number}|null};
 type FacebookSdk={init:(args:Record<string,unknown>)=>void;login:(callback:(result:{authResponse?:{code?:string}})=>void,args:Record<string,unknown>)=>void};
@@ -37,7 +37,17 @@ export default function WhatsAppCoexistence({brandId}:{brandId:string}){
       if(!active.current||!["https://www.facebook.com","https://web.facebook.com"].includes(event.origin)||!event.source)return;
       let data;try{data=typeof event.data==="string"&&event.data.length<20000?JSON.parse(event.data):typeof event.data==="object"?event.data:null;}catch{return;}
       if(data?.type!=="WA_EMBEDDED_SIGNUP")return;
-      if(data.event==="FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING"&&typeof data.data?.waba_id==="string"&&/^\d{1,32}$/.test(data.data.waba_id)){waba.current=data.data.waba_id;void finish();}
+      if(data.event==="FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING"){
+        const accounts=data.data?.messaging_account_ids;
+        const accountId=Array.isArray(accounts)&&accounts.length===1?accounts[0]:null;
+        if(data.data?.is_on_biz_app===true&&typeof accountId==="string"&&/^\d{1,32}$/.test(accountId)){
+          waba.current=accountId;
+          void finish();
+          return;
+        }
+        active.current=null;code.current="";waba.current="";setSession(null);
+        setError("Meta did not identify a single Messaging account for this Coexistence connection. Check the account in Meta before retrying.");
+      }
       else if(["CANCEL","ERROR"].includes(data.event)){code.current="";waba.current="";active.current=null;setSession(null);setError("Meta's onboarding was cancelled or failed. Your phone app has not been migrated by SenderDeck.");}
       else if(data.event==="FINISH"){setError("Meta returned a Cloud API signup instead of Business app Coexistence. No number was connected. Ask the platform operator to check the Embedded Signup configuration.");active.current=null;code.current="";waba.current="";setSession(null);}
     };
@@ -60,7 +70,7 @@ export default function WhatsAppCoexistence({brandId}:{brandId:string}){
       <fieldset disabled={busy||!!session}><label>Business app phone number, including country code<input type="tel" value={phone} onChange={e=>setPhone(e.target.value)}/></label>
       <label className="social-check"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>I want to connect this existing Business app number and request the data sync allowed by my choices in Meta. I have reviewed the phone-app feature changes.</label></fieldset>
       {!session?<button disabled={busy||!brandId||!setup?.configured||!confirmed||!phone.trim()} onClick={()=>{setBusy(true);setError("");void request<Session>("start",{brandId,phone,confirmed}).then(async prepared=>{await loadSdk();window.FB!.init({appId:prepared.appId,version:prepared.graphVersion,xfbml:false,autoLogAppEvents:false});active.current=prepared;code.current="";waba.current="";completing.current=false;setSession(prepared);}).catch(e=>setError(e.message)).finally(()=>setBusy(false));}}>Prepare secure Meta connection</button>:
-        <button disabled={busy} onClick={()=>{setError("");window.FB!.login(response=>{if(!active.current)return;const returned=response.authResponse?.code;if(typeof returned==="string"){code.current=returned;void finish();}else{setError("Meta did not return an authorization code. Restart the connection.");active.current=null;setSession(null);}},{config_id:session.configId,response_type:"code",override_default_response_type:true,extras:{setup:{},featureType:"whatsapp_business_app_onboarding",sessionInfoVersion:"3"}});}}>Connect existing WhatsApp Business app</button>}
+        <button disabled={busy} onClick={()=>{setError("");window.FB!.login(response=>{if(!active.current)return;const returned=response.authResponse?.code;if(typeof returned==="string"){code.current=returned;void finish();}else{setError("Meta did not return an authorization code. Restart the connection.");active.current=null;setSession(null);}},{config_id:session.configId,response_type:"code",override_default_response_type:true,extras:{version:session.embeddedSignupVersion}});}}>Connect existing WhatsApp Business app</button>}
     </>}
   </section>;
 }
