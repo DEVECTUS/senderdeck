@@ -15,6 +15,7 @@ export interface PublishGrant {token:string;account:SocialAccount;channel:Publis
 export function requiredPublishScopes(channel:PublishChannel) {return channel.startsWith("facebook")?["pages_manage_posts","pages_read_engagement","pages_show_list"]:channel.startsWith("instagram")?["instagram_basic","instagram_content_publish","pages_read_engagement","pages_show_list"]:LINKEDIN_SCOPES;}
 export function localPublishBlockers(env:Env,account:SocialAccount,channel:PublishChannel) {
   const blockers:string[]=[];
+  if(account.paused)blockers.push("connection_paused");
   if(providerFor(channel)!==account.provider)blockers.push("destination_provider_mismatch");
   if(!account.token||["revoked","expired","pending_authorization"].includes(account.status))blockers.push("connected_publishing_grant_required");
   if(account.expires_at&&account.expires_at<=Date.now())blockers.push("publishing_grant_expired");

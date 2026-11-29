@@ -2,29 +2,32 @@
 import DataLoading from "../../DataLoading";
 import ProviderIcon from "../../ProviderIcon";
 import MetaChannelNav from "./MetaChannelNav";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 type Brand={id:string;name:string;customer_id:string};
 type Assignment={state:"available"|"this_brand"|"other_brand"|"other_workspace";brandId?:string;brandName?:string};
 type Asset={provider:string;assetId:string;name:string;assignment?:Assignment};
 type Account={id:string;name:string;provider:string;asset_id:string;status:string;capabilities:{messages:string;comments:string}};
 type Setup={canConnect:boolean;canManageConnections:boolean;blockers:string[]};
 async function action<T>(name:string,args:Record<string,unknown>):Promise<T>{const r=await fetch("/api/social",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:name,args})});const data=await r.json();if(!r.ok)throw new Error(data.error||"Please try again.");return data;}
-export default function MetaWizard({ channel = "meta", initialBrandId = "" }: { channel?: "meta" | "facebook" | "instagram"; initialBrandId?: string }){
+export default function MetaWizard({ channel = "meta", initialBrandId = "", initialGrantId = "", initialRecovery = "" }: { channel?: "meta" | "facebook" | "instagram"; initialBrandId?: string; initialGrantId?: string; initialRecovery?: string }){
   const [brands,setBrands]=useState<Brand[]>([]),[customers,setCustomers]=useState<Array<{id:string;name:string}>>([]),[brandId,setBrandId]=useState(initialBrandId);
-  const [setup,setSetup]=useState<Setup|null>(null),[assets,setAssets]=useState<Asset[]>([]),[accounts,setAccounts]=useState<Account[]>([]),[grantId,setGrantId]=useState("");
+  const [setup,setSetup]=useState<Setup|null>(null),[assets,setAssets]=useState<Asset[]>([]),[accounts,setAccounts]=useState<Account[]>([]),[grantId,setGrantId]=useState(initialGrantId);
   const [updatedAssets,setUpdatedAssets]=useState<Set<string>>(new Set()),[grantLoaded,setGrantLoaded]=useState(false);
-  const scope=brandId+":"+grantId,scopeRef=useRef(scope);scopeRef.current=scope;
-  const [recovery,setRecovery]=useState(""),[busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[error,setError]=useState(""),[message,setMessage]=useState("");
+  const scope=brandId+":"+grantId,scopeRef=useRef(scope);
+  useLayoutEffect(()=>{scopeRef.current=scope;return()=>{scopeRef.current="";};},[scope]);
+  const [recovery,setRecovery]=useState(initialRecovery),[busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[error,setError]=useState(""),[message,setMessage]=useState("");
   const run=async(fn:()=>Promise<void>)=>{setBusy(true);setError("");setMessage("");try{await fn();}catch(e){setError(e instanceof Error?e.message:"Please try again.");}finally{setBusy(false);}};
   const loadWorkspaces=useCallback(async()=>{const data=await action<{brands:Brand[];customers:Array<{id:string;name:string}>}>("social_workspace_list",{});setBrands(data.brands);setCustomers(data.customers);return data;},[]);
-  useEffect(()=>{let cancelled=false;const query=new URLSearchParams(location.search);setBrandId(query.get("brand")||"");setRecovery(query.get("connection")||"");setGrantId(query.get("grant")||"");void loadWorkspaces().then(data=>{if(!cancelled&&!query.get("brand")&&data.brands.length===1)setBrandId(data.brands[0].id);}).catch(e=>{if(!cancelled)setError(e.message);}).finally(()=>{if(!cancelled)setLoading(false);});return()=>{cancelled=true;};},[loadWorkspaces]);
+  useEffect(()=>{let cancelled=false;void action<{brands:Brand[];customers:Array<{id:string;name:string}>}>("social_workspace_list",{}).then(data=>{if(cancelled)return;setBrands(data.brands);setCustomers(data.customers);if(!initialBrandId&&data.brands.length===1)setBrandId(data.brands[0].id);}).catch(e=>{if(!cancelled)setError(e.message);}).finally(()=>{if(!cancelled)setLoading(false);});return()=>{cancelled=true;};},[initialBrandId]);
   const loadBrand=useCallback(async()=>{if(!brandId)return;const selectedScope=brandId+":"+grantId;
     const r=await fetch(`/api/social/setup?brandId=${encodeURIComponent(brandId)}`,{cache:"no-store"});if(!r.ok)throw new Error("This brand could not be loaded. Please try again.");const state:Setup=await r.json();
     const connected=await action<{accounts:Account[]}>("social_account_list",{brandId});
     if(scopeRef.current!==selectedScope)return;setSetup(state);setAccounts(connected.accounts.filter(a=>["facebook","instagram"].includes(a.provider)));
     if(grantId){const grant=await action<{assets:Asset[]}>("social_asset_list",{brandId,grantId});if(scopeRef.current!==selectedScope)return;setAssets(grant.assets);setGrantLoaded(true);}
   },[brandId,grantId]);
-  useEffect(()=>{setUpdatedAssets(new Set());setSetup(null);setGrantLoaded(false);setAccounts([]);setAssets([]);setError("");void loadBrand().catch(e=>{if(scopeRef.current===scope)setError(e.message);});},[loadBrand,scope]);
+  const [previousScope,setPreviousScope]=useState(scope);
+  if(previousScope!==scope){setPreviousScope(scope);setUpdatedAssets(new Set());setSetup(null);setGrantLoaded(false);setAccounts([]);setAssets([]);setError("");}
+  useEffect(()=>{void loadBrand().catch(e=>{if(scopeRef.current===scope)setError(e.message);});},[loadBrand,scope]);
   const brand=brands.find(b=>b.id===brandId),step=grantId?3:brand?2:1,restart=`/connect/meta?provider=${channel}${brandId?`&brand=${encodeURIComponent(brandId)}`:""}`;
   return <div className="setup-wizard meta-connect"><header><a className="meta-back" href="/accounts">← Connections</a><div className="meta-provider-marks"><ProviderIcon provider="facebook" size={28}/><ProviderIcon provider="instagram" size={28}/></div><h1>{channel === "facebook" ? "Connect Facebook" : channel === "instagram" ? "Connect Instagram" : "Connect Facebook & Instagram"}</h1><p>Choose a brand, then sign in to Meta. Facebook and Instagram share Meta authorisation; select the accounts you want after returning.</p></header><MetaChannelNav active={channel} brandId={brandId}/>
     <ol className="connection-steps" aria-label="Connection steps">{["Choose brand","Sign in to Meta","Choose accounts"].map((s,i)=><li className={step===i+1?"current":step>i+1?"complete":""} key={s}><span>{i+1}</span>{s}</li>)}</ol>

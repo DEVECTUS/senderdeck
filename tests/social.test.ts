@@ -1,4 +1,8 @@
 import { activeWhatsAppTestScope } from "../worker/social/whatsapp-test-sending";
+import { getAccount, getAccessToken, listAccounts, setAccountPaused } from "../worker/accounts";
+import { handleAccountApi } from "../worker/account-api";
+import { processWhatsAppEvent } from "../worker/social/whatsapp-events";
+import { localPublishBlockers } from "../worker/social/publishing-providers";
 import { sendWhatsApp } from "../worker/social/whatsapp";
 import {startCoexistence, completeCoexistence, requestInitialSync} from "../worker/social/whatsapp-coexistence";
 import assert from "node:assert/strict";
@@ -1442,4 +1446,86 @@ test("validating one brand preserves every other account credential, permission 
   t.mock.method(globalThis,"fetch",async()=>Response.json({error:{code:190}},{status:401}));
   await assert.rejects(socialAction("social_account_validate",f.scope,f.env,"alice"));
   assert.equal(rows(),before);assert.equal(f.sql.prepare("SELECT status FROM social_accounts WHERE id=?").get(f.account.id)!.status,"revoked");assert.equal(remote.sends(),0);
+});
+
+
+test("pause is admin scoped, preserves grants and history, and rejects account actions until resumed", async t => {
+  const f = await fixture();
+  const mock = provider(t);
+  f.sql.prepare("INSERT INTO social_members (id,customer_id,user_id,role) VALUES ('viewer',?,'viewer','viewer')").run(f.customerId);
+  await assert.rejects(socialAction("social_account_pause", {...f.scope, paused:true}, f.env, "viewer"), /role/);
+  await assert.rejects(socialAction("social_account_pause", {...f.scope, paused:true}, f.env, "stranger"), /not found/);
+  await assert.rejects(socialAction("social_account_pause", {...f.scope, paused:"true"}, f.env, "alice"), /true or false/);
+  await socialAction("social_account_pause", {...f.scope, paused:true}, f.env, "alice");
+  const row = f.sql.prepare("SELECT * FROM social_accounts WHERE id=?").get(f.account.id)!;
+  assert.equal(row.paused,1); assert.equal(row.status,"connected"); assert.equal(row.token,f.account.token);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM social_threads").get()!.n,1);
+  for (const action of ["social_inbox","social_thread_read","social_enquiry_list","social_draft_create","social_reply_send","social_account_validate","social_reconcile","social_comment_inspect"]) {
+    await assert.rejects(socialAction(action,{...f.scope,kind:"message"},f.env,"alice"),/Connection paused/);
+  }
+  const listed = await socialAction("social_account_list",{brandId:f.brandId},f.env,"alice") as {accounts:Array<{paused:number;token?:string}>};
+  assert.equal(listed.accounts[0].paused,1);assert.equal(listed.accounts[0].token,undefined);
+  assert.equal(mock.seen.length,0);
+  assert.ok(localPublishBlockers(f.env,{...f.account,paused:1},"facebook_feed").includes("connection_paused"));
+  await socialAction("social_account_pause",{...f.scope,paused:false},f.env,"alice");
+  const inbox = await socialAction("social_inbox",{...f.scope,kind:"message"},f.env,"alice") as {threads:unknown[]};
+  assert.equal(inbox.threads.length,1);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM social_activity WHERE action IN ('account_paused','account_resumed')").get()!.n,2);
+});
+
+test("pause drops new and already queued enquiries and suppresses scheduled checks without losing monitoring preferences", async t => {
+  const f = await fixture();
+  t.mock.method(globalThis,"fetch",async()=>{throw new Error("Paused background work must not contact providers");});
+  f.sql.prepare("UPDATE social_accounts SET monitoring=? WHERE id=?").run('{"enabled":true,"intervalMinutes":10}',f.account.id);
+  const raw=JSON.stringify({object:"page",entry:[{id:"page-a",messaging:[{message:{mid:"paused-message",text:"Hi"}}]}]});
+  const request=()=>new Request("https://senderdeck.test/api/social/webhooks/meta",{method:"POST",headers:{"x-hub-signature-256":""},body:raw});
+  f.sql.prepare("INSERT INTO social_queue (id,account_id,encrypted,state,created_at,expires_at) VALUES (?,?,?,'pending',?,?)").run("queued-before-pause",f.account.id,await encrypt(JSON.stringify({message:{mid:"queued-message",text:"Hi"}}),f.env.TOKEN_ENCRYPTION_KEY),Date.now(),Date.now()+86400000);
+  await socialAction("social_account_pause",{...f.scope,paused:true},f.env,"alice");
+  await processQueue(f.env);
+  assert.equal(f.sql.prepare("SELECT state FROM social_queue").get()!.state,"done");
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM social_notices").get()!.n,0);
+  const second=request();second.headers.set("x-hub-signature-256",`sha256=${await hmac(f.env.META_APP_SECRET!,raw)}`);
+  const deferred:Promise<unknown>[]=[];
+  assert.equal((await receiveMeta(second,f.env,p=>deferred.push(p))).status,200);
+  await Promise.all(deferred);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM social_queue").get()!.n,1);
+  assert.equal((await maintenance(f.env)).reconciled,0);
+  assert.equal(JSON.parse(String(f.sql.prepare("SELECT monitoring FROM social_accounts").get()!.monitoring)).enabled,true);
+  const account=f.sql.prepare("SELECT * FROM social_accounts").get() as unknown as SocialAccount;
+  assert.equal((await accountMonitoring(f.env,account,capabilities(f.env,account))).active,false);
+});
+
+test("email pause API preserves credentials, isolates owners, and resumes without reconnecting", async t => {
+  const {sql,DB}=database();t.after(()=>sql.close());
+  const key=Buffer.alloc(32,3).toString("base64");
+  const token=await encrypt("mail-token",key);
+  sql.prepare("INSERT INTO email_accounts (id,user_id,provider,provider_account_id,email,label,encrypted_access_token,scopes,created_at,updated_at) VALUES ('mail','owner','microsoft','provider-id','owner@example.com','Mail',?,'Mail.ReadWrite',1,1)").run(token);
+  const env:Env={DB,TOKEN_ENCRYPTION_KEY:key,ALLOW_DEV_AUTH:"true"};
+  const request=(body:unknown,user="owner",origin="https://senderdeck.test")=>new Request("https://senderdeck.test/api/accounts",{method:"PATCH",headers:{"content-type":"application/json","origin":origin,"x-dev-user-email":user},body:JSON.stringify(body)});
+  assert.equal((await handleAccountApi(request({accountId:"mail",paused:true},"other"),env))!.status,404);
+  assert.equal((await handleAccountApi(request({accountId:"mail",paused:true},"owner","https://other.test"),env))!.status,403);
+  assert.equal((await handleAccountApi(request({accountId:"mail",paused:"true"}),env))!.status,400);
+  assert.equal((await handleAccountApi(request({accountId:"mail",paused:true}),env))!.status,200);
+  const account=await getAccount(env,"owner","mail");assert.equal(account.paused,1);
+  t.mock.method(globalThis,"fetch",async()=>{throw new Error("Paused listing or requests must not contact the provider");});
+  const listed=await listAccounts(env,"owner");assert.equal(listed[0].paused,true);assert.deepEqual(listed[0].senderIdentities,[]);
+  await assert.rejects(getAccessToken(env,account),/Connection paused/);
+  assert.equal(account.encrypted_access_token,token);
+  await setAccountPaused(env,"owner","mail",false);
+  assert.equal(await getAccessToken(env,await getAccount(env,"owner","mail")),"mail-token");
+});
+
+
+test("paused WhatsApp skips signed inbound messages and queued processing", async () => {
+  const f=await fixture();
+  f.sql.prepare("UPDATE social_accounts SET provider='whatsapp',asset_id='12345678',parent_id='99999999',paused=1 WHERE id=?").run(f.account.id);
+  const message={id:"wamid.paused",from:"61400111222",timestamp:String(Math.floor(Date.now()/1000)),type:"text",text:{body:"Synthetic enquiry"}};
+  const raw=JSON.stringify({object:"whatsapp_business_account",entry:[{id:"99999999",changes:[{field:"messages",value:{messaging_product:"whatsapp",metadata:{phone_number_id:"12345678"},messages:[message]}}]}]});
+  const deferred:Promise<unknown>[]=[];
+  const response=await receiveMeta(new Request("https://senderdeck.test/api/social/webhooks/meta",{method:"POST",headers:{"x-hub-signature-256":`sha256=${await hmac(f.env.META_APP_SECRET!,raw)}`},body:raw}),f.env,p=>deferred.push(p));
+  await Promise.all(deferred);assert.equal(response.status,200);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM social_queue").get()!.n,0);
+  await processWhatsAppEvent(f.env,f.account.id,{field:"messages",messages:[message]});
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM social_whatsapp_messages").get()!.n,0);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM social_threads").get()!.n,1);
 });

@@ -5,11 +5,13 @@ import { socialAction } from "./social/service";
 import { senderAddress } from "./sender-address";
 import { McpAuthenticationError, requireMcpUserId } from "./mcp-auth";
 import {
+  assertAccountActive,
   disconnectAccount,
   getAccount,
   listAccounts,
   resolveAccounts,
   routeAccount,
+  setAccountPaused,
   updateAccountLabel,
 } from "./accounts";
 import { attachmentLimits } from "./attachments";
@@ -79,6 +81,13 @@ const tools = [
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     securitySchemes: oauthSecurity(),
     annotations: toolAnnotations("List connected accounts", true, false, false),
+  },
+  {
+    name: "account_pause",
+    description: "Pause or resume a mailbox connection without deleting its credentials. Paused connections remain listed and reject mailbox requests; sender alias discovery is suspended. Does not change delivery at the provider or SenderDeck sign-in.",
+    inputSchema: { type: "object", properties: { accountId: { type: "string" }, paused: { type: "boolean" } }, required: ["accountId", "paused"], additionalProperties: false },
+    securitySchemes: oauthSecurity(),
+    annotations: toolAnnotations("Pause or resume an account", false, false, false),
   },
   {
     name: "account_label",
@@ -369,6 +378,10 @@ async function callTool(
     return { provider, label, authorizationUrl: url.toString(), action: "Open this URL to authorize the account." };
   }
   if (name === "account_list") return { accounts: await listAccounts(env, userId), limit: 10 };
+  if (name === "account_pause") {
+    if (typeof args.paused !== "boolean") throw new HttpError(400, "Set paused to true or false.");
+    return setAccountPaused(env, userId, stringValue(args.accountId, "accountId"), args.paused);
+  }
   if (name === "account_label") {
     return updateAccountLabel(
       env,
@@ -503,7 +516,9 @@ async function selectedAccount(
   userId: string,
   args: Record<string, unknown>,
 ): Promise<StoredAccount> {
-  return getAccount(env, userId, stringValue(args.accountId, "accountId"));
+  const account = await getAccount(env, userId, stringValue(args.accountId, "accountId"));
+  assertAccountActive(account);
+  return account;
 }
 
 async function inspectDraft(

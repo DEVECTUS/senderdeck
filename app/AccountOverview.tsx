@@ -6,7 +6,7 @@ import ConnectionCatalog from "./ConnectionCatalog";
 import ConnectionTable, { channelNames } from "./ConnectionTable";
 import { loadAccountOverview, type EmailConnection, type SocialConnection, type OverviewWorkspace } from "./account-overview-data";
 
-export default function AccountOverview(_props: { authSource?: string; summary?: boolean }) {
+export default function AccountOverview() {
   const [emails, setEmails] = useState<EmailConnection[]>([]), [accounts, setAccounts] = useState<SocialConnection[]>([]);
   const [workspace, setWorkspace] = useState<OverviewWorkspace | null>(null);
   const [errors, setErrors] = useState<string[]>([]), [loading, setLoading] = useState(true), [refresh, setRefresh] = useState(0);
@@ -15,7 +15,6 @@ export default function AccountOverview(_props: { authSource?: string; summary?:
   const [query, setQuery] = useState(""), [provider, setProvider] = useState("all");
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true);
     void loadAccountOverview(controller.signal).then(result => {
       if (controller.signal.aborted) return;
       setEmails(result.emails); setAccounts(result.accounts); setWorkspace(result.workspace);
@@ -34,7 +33,7 @@ export default function AccountOverview(_props: { authSource?: string; summary?:
       <label><span className="sr-only">Search connected accounts</span><input type="search" placeholder="Search accounts or brands" value={query} onChange={event => setQuery(event.target.value)}/></label>
       <label><span className="sr-only">Channel</span><select value={provider} onChange={event => setProvider(event.target.value)}><option value="all">All channels</option>{Object.entries(channelNames).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label>
       <span className="connection-total" aria-live="polite">{loading ? "Loading…" : `${emails.length + accounts.length}${errors.length ? "+" : ""} accounts`}</span>
-      <button type="button" disabled={loading} onClick={() => setRefresh(value => value + 1)}>Refresh</button>
+      <button type="button" disabled={loading} onClick={() => { setLoading(true); setRefresh(value => value + 1); }}>Refresh</button>
     </div>
     {errors.length > 0 && <p className="connections-error" role="alert">{errors.join(" ")}</p>}
     {loading&&<DataLoading label={hasRows?"Refreshing connections…":"Loading connections…"} compact={hasRows}/>}

@@ -4,7 +4,7 @@ import { historyGap } from "./whatsapp";
 import { HttpError } from "../auth";
 import { decrypt, encrypt, randomBase64Url, sha256Base64Url } from "../crypto";
 import type { Env } from "../env";
-import { accountFor, admins, audit, brandFor, deleteLocalAccount, editors, id, json, member, notice, reviewers, safeAccount, str, threadFor, type Brand, type History, type Role, type SocialAccount, type Thread } from "./model";
+import { accountFor, assertSocialAccountActive, admins, audit, brandFor, deleteLocalAccount, editors, id, json, member, notice, reviewers, safeAccount, str, threadFor, type Brand, type History, type Role, type SocialAccount, type Thread } from "./model";
 import { assess, defaultProfile, profileOf, validateProfile } from "./policy";
 import { capabilities, commentCoverageDiagnostics, inbox, platformStatus, readHistory, sendReply, validateConnection } from "./meta";
 import { version } from "../../package.json";
@@ -21,6 +21,7 @@ interface DraftBody { text: string; attachments: never[]; target: string; assess
 const now = () => Date.now();
 const arg = (a: Args, key: string, max?: number) => str(a[key], key, max);
 export async function refreshAccount(env: Env, account: SocialAccount) {
+  assertSocialAccountActive(account);
   try {
     const live = await validateConnection(env, account);
     account.status = live.status; account.validation = JSON.stringify(live.validation); account.validated_at = now();
@@ -36,6 +37,7 @@ export async function refreshAccount(env: Env, account: SocialAccount) {
   }
 }
 async function usable(env: Env, account: SocialAccount, kind: string) {
+  assertSocialAccountActive(account);
   if (account.provider === "email") throw new HttpError(409, "Use the existing email tools with the linked mailbox ID and its owner. Social grants never delegate mailbox access.");
   if (account.provider === "linkedin") throw new HttpError(409, "LinkedIn is pending programme and data-use authorisation. No inbox was checked.");
   if (!account.validated_at || now() - account.validated_at > 3600000 || json<{historyProbeVersion?:number}>(account.validation).historyProbeVersion!==2) await refreshAccount(env, account);
@@ -47,6 +49,7 @@ async function saveThread(env: Env, account: SocialAccount, providerId: string, 
   return (await env.DB.prepare("SELECT * FROM social_threads WHERE account_id=? AND provider_id=? AND kind=?").bind(account.id, providerId, kind).first<Thread>())!;
 }
 export async function reconcileAccount(env: Env, account: SocialAccount) {
+  assertSocialAccountActive(account);
   const lease = Date.now() + 300000, key = `reconcile:${account.id}`;
   const claimed = await env.DB.prepare("INSERT INTO social_runtime (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE social_runtime.value<? RETURNING value").bind(key, lease, Date.now()).first();
   if (!claimed) throw new HttpError(409, "This account already has a reconciliation in progress.");
@@ -217,7 +220,13 @@ export async function socialAction(name: string, a: Args, env: Env, user: string
   const accountId = arg(a, "accountId");
   const readActions = ["social_inbox", "social_thread_read", "social_enquiry_list"];
   const role = readActions.includes(name) ? undefined : name === "social_draft_inspect" || name === "social_reply_send" ? reviewers : ["social_draft_create", "social_enquiry_update"].includes(name) ? editors : admins;
-  const { brand, account } = await accountFor(env, user, brandId, accountId, role);
+  const { brand, account } = await accountFor(env, user, brandId, accountId, role, ["social_account_pause", "social_account_disconnect"].includes(name));
+  if (name === "social_account_pause") {
+    if (typeof a.paused !== "boolean") throw new HttpError(400, "Set paused to true or false.");
+    await env.DB.prepare("UPDATE social_accounts SET paused=? WHERE id=? AND brand_id=?").bind(a.paused ? 1 : 0, accountId, brandId).run();
+    await audit(env, brandId, user, a.paused ? "account_paused" : "account_resumed", accountId);
+    return { accountId, paused: a.paused, providerConnectionRetained: true };
+  }
   if (name === "social_webhook_subscribe") {
     if (a.confirmed !== true) throw new HttpError(400, "Confirm installing the read-event subscription for this exact Page.");
     return account.provider === "whatsapp" ? (await import("./whatsapp-coexistence")).subscribeWhatsApp(env,account,user) : subscribePageAccount(env, account, user);

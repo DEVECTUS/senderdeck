@@ -18,7 +18,7 @@ SenderDeck connects AI clients to explicitly selected accounts so you can review
 | LinkedIn | Explicit capability blockers and programme/data-use requirements | No live community or inbox access; Page messaging requires separate partner access |
 | Other social capabilities | Instagram mentions, social attachment sending and provider-specific history extensions | Unavailable pending validation |
 
-The project currently exposes **38 MCP tools**: 14 email tools and 24 social/workspace tools. A deployed adapter is not proof that a provider has approved access or that an inbox was checked. The hosted service reports connection capabilities and coverage limits explicitly.
+The project currently exposes **67 MCP tools**: 15 email tools and 52 social/workspace tools. A deployed adapter is not proof that a provider has approved access or that an inbox was checked. The hosted service reports connection capabilities and coverage limits explicitly.
 
 ## Typical workflows
 
@@ -43,6 +43,8 @@ Customers do not need to create developer apps or run local relays for the hoste
 ## Connections
 
 Open **Connections** to see linked accounts in one table: account, channel, brand and status. Search or filter by channel; use **Manage** for account actions. **Add connection** below the table opens a small setup table. Facebook, Instagram and WhatsApp retain their own setup links and icons. Brand workspaces also list connections in a table, with validation, monitoring and disconnect controls under **Manage**. An expired grant or unavailable access is flagged separately from a connected account. Email live access is checked when used.
+
+Use **Manage → Pause connection** for a social account, or **Email settings → Pause connection** for a mailbox. A paused connection retains its provider grant and saved history but rejects SenderDeck requests. Social monitoring and new enquiry ingestion stop; saved monitoring preferences remain. **Resume connection** restores access subject to normal provider checks. Provider messages still arrive normally. Review the provider inbox after resuming: messages missed during a pause, especially WhatsApp webhook messages, may not be recoverable in SenderDeck. Retention and security/offboarding events still apply. Pausing a mailbox does not disable its SenderDeck sign-in. MCP clients can use `account_pause` or `social_account_pause` with an explicit account ID and `paused: true` or `false`. Social pause/resume requires an owner or admin.
 
 ## Provider sign-in and connected mailboxes
 

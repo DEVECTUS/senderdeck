@@ -64,3 +64,13 @@ test("real revocation, token expiry, limited reads and failed probes keep distin
   assert.match(connectionDetails(denied),/Provider permission is missing/);
   assert.equal(connectionStatus({...accounts[0],capabilities:{messages:"available",comments:"available",needsValidation:false}}).label,"Connected");
 });
+
+
+test("paused connections stay visible with separate provider health and resume guidance", () => {
+  const paused={...accounts[1],paused:1};
+  const html=renderToStaticMarkup(createElement(ConnectionTable,{emails:[{...emails[0],paused:true}],accounts:[paused],workspace}));
+  assert.equal((html.match(/>Paused</g)||[]).length,2);
+  assert.match(html,/>Reconnect</);assert.match(html,/Resume in Email settings/);
+  assert.equal(connectionStatus(paused).label,"Reconnect");
+  assert.match(connectionDetails(paused),/provider connection is retained/);
+});

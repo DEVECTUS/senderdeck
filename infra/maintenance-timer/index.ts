@@ -32,9 +32,11 @@ export async function tick(env:TimerEnv, fetcher:typeof fetch=fetch, wait:(ms:nu
   throw new Error("Maintenance did not complete.");
 }
 
-export default {
+const maintenanceTimer = {
   async fetch() { return new Response("Not found.",{status:404}); },
   async scheduled(_event:unknown,env:TimerEnv,ctx:{waitUntil(promise:Promise<unknown>):void}) {
     ctx.waitUntil(tick(env).then(receipt=>console.log(JSON.stringify(receipt))));
   },
 };
+
+export default maintenanceTimer;

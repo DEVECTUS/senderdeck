@@ -21,11 +21,11 @@ function loadSdk(){
     script.onerror=()=>{clearTimeout(timeout);sdkLoading=undefined;reject(new Error("Meta's login SDK could not be loaded."));};document.head.appendChild(script);
   });
 }
-export default function WhatsAppCoexistence({brandId}:{brandId:string}){
-  const [setup,setSetup]=useState<Setup|null>(null),[phone,setPhone]=useState(""),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
+export default function WhatsAppCoexistence({brandId,initialPhone=""}:{brandId:string;initialPhone?:string}){
+  const [setup,setSetup]=useState<Setup|null>(null),[phone,setPhone]=useState(initialPhone),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
   const [session,setSession]=useState<Session|null>(null),[result,setResult]=useState<Result|null>(null);
   const active=useRef<Session|null>(null),code=useRef(""),waba=useRef(""),completing=useRef(false),mounted=useRef(true);
-  useEffect(()=>{mounted.current=true;setPhone(new URLSearchParams(location.search).get("phone")||"");void request<Setup>("setup").then(setSetup).catch(e=>setError(e.message));return()=>{mounted.current=false;active.current=null;code.current="";waba.current="";};},[]);
+  useEffect(()=>{mounted.current=true;let current=true;void request<Setup>("setup").then(data=>{if(current)setSetup(data);}).catch(e=>{if(current)setError(e.message);});return()=>{current=false;mounted.current=false;active.current=null;code.current="";waba.current="";};},[]);
   const finish=async()=>{
     if(!active.current||!code.current||!waba.current||completing.current)return;
     const current=active.current;completing.current=true;setBusy(true);setError("");

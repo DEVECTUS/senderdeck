@@ -16,6 +16,7 @@ export interface BrandProfile {
 }
 export interface Brand { id: string; customer_id: string; name: string; profile: string; revision: number; role?: Role }
 export interface SocialAccount {
+  paused?: number;
   id: string; brand_id: string; provider: SocialProvider; asset_id: string; parent_id: string | null;
   provider_user_id: string | null; name: string; token: string | null; user_token: string | null; expires_at: number | null;
   permissions: string; status: string; validation: string; validated_at: number | null;
@@ -49,7 +50,7 @@ export async function brandFor(env: Env, user: string, brandId: string, roles?: 
   if (roles && !roles.includes(brand.role!)) throw new HttpError(403, "Your customer role does not permit this action.");
   return brand;
 }
-export async function accountFor(env: Env, user: string, brandId: string, accountId: string, roles?: Role[]) {
+export async function accountFor(env: Env, user: string, brandId: string, accountId: string, roles?: Role[], allowPaused = false) {
   const brand = await brandFor(env, user, brandId, roles);
   const account = await env.DB.prepare("SELECT * FROM social_accounts WHERE id = ? AND brand_id = ?").bind(accountId, brandId).first<SocialAccount>();
   if (!account) throw new HttpError(404, "Account not found in the selected brand.");
@@ -58,7 +59,11 @@ export async function accountFor(env: Env, user: string, brandId: string, accoun
     const owned = await env.DB.prepare("SELECT id FROM email_accounts WHERE id = ? AND user_id = ?").bind(account.asset_id, user).first();
     if (!owned) throw new HttpError(403, "Only the mailbox owner may use the linked email account.");
   }
+  if (!allowPaused) assertSocialAccountActive(account);
   return { brand, account };
+}
+export function assertSocialAccountActive(account: SocialAccount) {
+  if (account.paused) throw new HttpError(409, "Connection paused. Resume this connection in Connections before using it. No provider operation completed.");
 }
 export async function threadFor(env: Env, account: SocialAccount, threadId: string): Promise<Thread> {
   const thread = await env.DB.prepare("SELECT * FROM social_threads WHERE id = ? AND account_id = ?").bind(threadId, account.id).first<Thread>();
@@ -82,6 +87,7 @@ export async function maintenanceStatus(env: Env) {
 }
 export function safeAccount(account: SocialAccount) {
   const { token: _token, user_token: _userToken, provider_user_id: _user, ...safe } = account;
+  void _token; void _userToken; void _user; // Credentials and granting identity are intentionally excluded.
   return { ...safe, permissions: json<string[]>(account.permissions), validation: json(account.validation), monitoring: json(account.monitoring) };
 }
 export async function deleteLocalAccount(env: Env, account: Pick<SocialAccount, "id" | "brand_id">) {

@@ -3,8 +3,7 @@ import { HttpError } from "../auth";
 import { decrypt, encrypt } from "../crypto";
 import type { Env } from "../env";
 import { graph, graphPages, inspectToken } from "./meta";
-import { id, json, type SocialAccount, type Thread, type History, type HistoryItem } from "./model";
-import { recordDelivery } from "./monitoring";
+import { json, type SocialAccount, type Thread, type History, type HistoryItem } from "./model";
 
 export const historyGap = "whatsapp_history_limited_to_retained_signed_webhooks";
 const numeric = (value: string) => { if (!/^\d{1,32}$/.test(value)) throw new HttpError(400, "Invalid WhatsApp asset ID."); return value; };

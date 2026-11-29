@@ -12,6 +12,7 @@ interface Account {
   email: string;
   label: string;
   connectedAt: string;
+  paused?: boolean;
   senderIdentities?: Array<{ email: string; isPrimary: boolean; isDefault: boolean }>;
   senderDiscoveryError?: string;
   signInEnabled?: boolean;
@@ -81,6 +82,22 @@ export default function AccountManager({ userEmail }: { userEmail: string }) {
     } finally {
       setBusyId(null);
     }
+  }
+
+  async function togglePaused(account: Account) {
+    setBusyId(account.id);
+    setError(null);
+    try {
+      const response = await fetch("/api/accounts", {
+        method: "PATCH", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ accountId: account.id, paused: !account.paused }),
+      });
+      const data = await response.json() as { account?: Account; error?: string };
+      if (!response.ok || !data.account) throw new Error(data.error || "Could not update connection.");
+      const updated = data.account;
+      setAccounts(current => current.map(item => item.id === account.id ? { ...item, ...updated } : item));
+    } catch (error) { setError(error instanceof Error ? error.message : "Could not update connection."); }
+    finally { setBusyId(null); }
   }
 
   async function disconnect(account: Account) {
@@ -182,6 +199,7 @@ export default function AccountManager({ userEmail }: { userEmail: string }) {
                 ) : (
                   <>
                     <strong>{account.label}</strong>
+                    {account.paused && <><span className="connection-state warning">Paused</span><small>SenderDeck requests are blocked. Your provider connection stays linked.</small></>}
                     <span>{account.email}</span>
                     <small>
                       Primary address · {account.provider === "google" ? "Google" : "Microsoft"} · Connected{" "}
@@ -206,6 +224,7 @@ export default function AccountManager({ userEmail }: { userEmail: string }) {
               </div>
               {editingId !== account.id ? (
                 <div className="account-actions">
+                  <button type="button" disabled={busyId === account.id} onClick={() => void togglePaused(account)}>{account.paused ? "Resume connection" : "Pause connection"}</button>
                   {account.signInEnabled ? <span>Sign-in enabled</span> : <button type="button" disabled={busyId === account.id} onClick={() => void enableSignIn(account)}>Enable sign-in</button>}
                   <button
                     type="button"
@@ -223,7 +242,7 @@ export default function AccountManager({ userEmail }: { userEmail: string }) {
                     onClick={() => void disconnect(account)}
                     disabled={busyId === account.id}
                   >
-                    {busyId === account.id ? "Disconnecting…" : "Disconnect"}
+                    Disconnect
                   </button>
                 </div>
               ) : null}

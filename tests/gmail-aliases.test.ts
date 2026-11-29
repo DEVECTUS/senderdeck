@@ -256,3 +256,17 @@ test("public MCP schemas advertise explicit From without changing confirmation r
   assert.deepEqual(send.inputSchema.properties.confirmation.required, ["revision", "sender", "to", "cc", "bcc", "subject", "attachments"]);
   assert.equal(send.inputSchema.properties.confirmed.const, true);
 });
+
+
+test("paused mailbox requests fail through MCP while discovery stays available without provider calls", async t => {
+  const f=await harness(t);f.account.paused=1;
+  const listed=await f.rpc("account_list",{});
+  assert.equal(listed.isError,undefined);
+  for(const name of ["email_read","draft_inspect","email_send","attachment_list","attachment_download"]) {
+    const result=await f.rpc(name,{accountId:f.account.id,messageId:"message",draftId:"draft",attachmentId:"attachment",confirmed:true});
+    assert.equal(result.isError,true);assert.match(result.content[0].text,/Connection paused/);
+  }
+  const search=await f.rpc("email_search",{accountIds:[f.account.id],query:"invoice"});
+  assert.match(search.content[0].text,/Connection paused/);
+  assert.equal(f.calls.length,0);
+});

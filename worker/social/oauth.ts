@@ -63,12 +63,13 @@ export async function grantAssets(env: Env, user: string, brandId: string, grant
   if (kind === "advertising") return advertisingAssets(env, grant.userToken, cursor);
   if (kind === "whatsapp") {
     const result = await whatsappAssets(env, grant.userToken, strWaba(wabaId));
-    return { assets: await Promise.all(result.assets.map(async ({token: _token, ...asset}) => ({...asset, assignment: await assetAssignment(env, user, brandId, asset.provider, asset.assetId)}))) };
+    return { assets: await Promise.all(result.assets.map(async ({token: _token, ...asset}) => { void _token; return {...asset, assignment: await assetAssignment(env, user, brandId, asset.provider, asset.assetId)}; })) };
   }
   if (kind !== "social") throw new HttpError(400, "Asset kind must be social, advertising or whatsapp.");
   const current = await discover(env,grant.userToken);
   const assets = [];
   for (const { token: _token, ...asset } of current.candidates) {
+    void _token; // Return asset metadata without provider credentials.
     const assignment = await assetAssignment(env, user, brandId, asset.provider, asset.assetId);
     assets.push({ ...asset, assignment });
   }

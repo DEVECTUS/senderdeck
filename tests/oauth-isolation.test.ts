@@ -33,7 +33,7 @@ async function session(f: ReturnType<typeof fixture>, user = "owner") {
   return `${SESSION_COOKIE}=${token}`;
 }
 async function mailbox(f: ReturnType<typeof fixture>, provider: Provider, owner = "owner") {
-  f.sql.prepare("INSERT INTO email_accounts VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").run(`account-${owner}`, owner, provider, "provider-subject", "sample@example.com", "Sample", await encrypt("access", f.env.TOKEN_ENCRYPTION_KEY), null, Date.now() + 600000, "email", Date.now(), Date.now());
+  f.sql.prepare("INSERT INTO email_accounts (id,user_id,provider,provider_account_id,email,label,encrypted_access_token,encrypted_refresh_token,token_expires_at,scopes,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").run(`account-${owner}`, owner, provider, "provider-subject", "sample@example.com", "Sample", await encrypt("access", f.env.TOKEN_ENCRYPTION_KEY), null, Date.now() + 600000, "email", Date.now(), Date.now());
 }
 function providerMock(t: TestContext) {
   const calls: string[] = [];

@@ -66,6 +66,7 @@ export async function receiveMeta(request: Request, env: Env, defer: (p: Promise
     const events = [...(entry.messaging || []), ...(entry.changes || [])];
     if (events.length > 200) throw new HttpError(400, "Too many webhook events.");
     for (const account of accounts) for (const event of events) {
+      if (account.paused) continue;
       if (event.message?.is_echo || event.sender?.id === account.asset_id) continue;
       if (!event.message && !["feed", "comments", "mentions"].includes(event.field || "")) continue;
       if (event.field === "feed" && event.value?.item !== "comment") continue;
@@ -97,14 +98,13 @@ export async function processQueue(env: Env) {
       const payload = decoded;
       const text = String(payload.message?.text || payload.value?.message || payload.value?.text || "").toLowerCase();
       const account = await env.DB.prepare("SELECT a.*,b.profile FROM social_accounts a JOIN social_brands b ON b.id=a.brand_id WHERE a.id=?").bind(event.account_id).first<SocialAccount & {profile: string}>();
-      if (account) {
+      if (account && !account.paused) {
         const profile = json<{escalationTerms: string[]}>(account.profile);
         const sensitive = profile.escalationTerms.some(term => text.includes(term.toLowerCase()));
         const reason = sensitive ? "sensitive_enquiry_requires_owner" : payload.message ? "new_inbound_message_requires_review" : payload.field === "mentions" ? "mention_requires_native_review" : "new_comment_requires_review";
         await notice(env, account.id, reason, `event:${event.id}`);
         // Keep minimal enquiry metadata, not a sender name or message body. The provider
         // conversation ID is discovered on reconciliation before any draft may be created.
-        const providerId = String(payload.message?.mid || payload.value?.comment_id || payload.value?.id || event.id);
         const kind = payload.message ? "message" : payload.field === "mentions" ? "mention" : "comment";
         await env.DB.prepare("INSERT OR IGNORE INTO social_activity (id,brand_id,actor,action,object_id,detail,created_at) VALUES (?,?, 'webhook',?,?,?,?)").bind(event.id, account.brand_id, sensitive ? "enquiry_escalated" : "enquiry_observed", account.id, kind, Date.now()).run();
       }
@@ -150,7 +150,7 @@ export async function maintenance(env: Env) {
       env.DB.prepare("DELETE FROM social_activity WHERE brand_id=? AND created_at<?").bind(account.brand_id, cutoff),
       env.DB.prepare("DELETE FROM social_identity_links WHERE brand_id=? AND created_at<?").bind(account.brand_id, cutoff),
     ]);
-    if (!settings.enabled || env.SOCIAL_SCHEDULER_ENABLED !== "true" || at - (account.last_reconciled_at || 0) < Math.max(10, settings.intervalMinutes || 10) * 60000) continue;
+    if (account.paused || !settings.enabled || env.SOCIAL_SCHEDULER_ENABLED !== "true" || at - (account.last_reconciled_at || 0) < Math.max(10, settings.intervalMinutes || 10) * 60000) continue;
     try { await reconcileAccount(env, account); reconciled++; }
     catch { await notice(env, account.id, "scheduled_reconciliation_failed", "schedule:failed"); }
   }

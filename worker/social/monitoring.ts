@@ -21,7 +21,8 @@ export async function accountMonitoring(env: Env, account: SocialAccount, caps: 
   const deliveryObserved = !!evidence?.messages_at && !!evidence?.comments_at;
   const errors = json<string[]>(evidence?.poll_errors || "[]");
   return { requested: !!settings.enabled, intervalMinutes: settings.intervalMinutes || 10,
-    active: !!settings.enabled && recentPoll && deliveryObserved && caps.webhook && caps.messages === "available" && caps.comments === "available" && runtime.backgroundScheduling === "recent",
+    paused: !!account.paused,
+    active: !account.paused && !!settings.enabled && recentPoll && deliveryObserved && caps.webhook && caps.messages === "available" && caps.comments === "available" && runtime.backgroundScheduling === "recent",
     polling: recentPoll ? "recent_completed_check" : "no_recent_completed_check",
     lastPollAt: evidence?.poll_at || null, coverage: errors.length ? "partial_or_unverified" : evidence?.poll_at ? "last_check_had_no_reported_gaps" : "unverified", gaps: errors,
     signedDelivery: { messagesAt: evidence?.messages_at || null, commentsAt: evidence?.comments_at || null, bothChannelsObserved: deliveryObserved },

@@ -20,6 +20,22 @@ const context = {
   passThroughOnException() {},
 };
 
+test("connection pages initialise query context before rendering", async () => {
+  const worker = await loadWorker();
+  const headers = {accept:"text/html","oai-authenticated-user-email":"owner@example.com"};
+  const cases = [
+    ["/connect/meta?provider=facebook&brand=brand-a&connection=cancelled", /Sign-in was cancelled/],
+    ["/connect/meta?provider=whatsapp&brand=brand-a&grant=grant-a&connection=cancelled", /Authorisation was cancelled, expired or failed/],
+    ["/connect/meta?provider=whatsapp&brand=brand-a&phone=61400111222", /value="61400111222"/],
+    ["/conversations?brand=brand-a&account=account-a&tab=Connections", /<h1>Connections<\/h1>/],
+  ];
+  for (const [path, expected] of cases) {
+    const response = await worker.fetch(new Request(`http://localhost${path}`, {headers}), baseEnv, context);
+    assert.equal(response.status, 200, path);
+    assert.match(await response.text(), expected, path);
+  }
+});
+
 test("renders the gated social workspace and links the existing email experience", async () => {
   const worker = await loadWorker();
   const response = await worker.fetch(new Request("http://localhost/conversations", {headers:{accept:"text/html","oai-authenticated-user-email":"owner@example.com"}}), baseEnv, context);
@@ -299,8 +315,10 @@ test("exposes a healthy stateless MCP contract", async () => {
   );
   const listed = await list.json();
   const names = listed.result.tools.map((tool) => tool.name);
-  assert.equal(names.length, 65);
-  assert.equal(names.filter(name => name.startsWith("social_")).length, 51);
+  assert.equal(names.length, 67);
+  assert.equal(names.filter(name => name.startsWith("social_")).length, 52);
+  assert.ok(names.includes("account_pause"));
+  assert.ok(names.includes("social_account_pause"));
   assert.ok(names.includes("social_comment_inspect"));
   assert.ok(names.includes("social_comment_moderate"));
   assert.ok(names.includes("social_reply_send"));

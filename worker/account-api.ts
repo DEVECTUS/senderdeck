@@ -1,4 +1,4 @@
-import { disconnectAccount, enableAccountSignIn, listAccounts, updateAccountLabel } from "./accounts";
+import { disconnectAccount, enableAccountSignIn, listAccounts, setAccountPaused, updateAccountLabel } from "./accounts";
 import { errorResponse, HttpError, requireUserId } from "./auth";
 import type { Env } from "./env";
 
@@ -35,6 +35,10 @@ export async function handleAccountApi(
     if (request.method === "PATCH") {
       const body = await readJson(request);
       const accountId = requiredString(body.accountId, "accountId");
+      if ("paused" in body) {
+        if (typeof body.paused !== "boolean" || "label" in body) throw new HttpError(400, "Set paused to true or false separately from renaming.");
+        return jsonResponse({ account: await setAccountPaused(env, userId, accountId, body.paused) });
+      }
       const label = requiredString(body.label, "label");
       return jsonResponse({
         account: await updateAccountLabel(env, userId, accountId, label),

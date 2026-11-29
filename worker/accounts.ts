@@ -7,6 +7,7 @@ const MAX_ACCOUNTS = 10;
 
 function accountView(account: StoredAccount): AccountView {
   return {
+    paused: Boolean(account.paused),
     id: account.id,
     provider: account.provider,
     email: account.email,
@@ -18,6 +19,7 @@ function accountView(account: StoredAccount): AccountView {
 
 async function accountWithSenders(env: Env, account: StoredAccount): Promise<AccountView> {
   const view = accountView(account);
+  if (account.paused) return { ...view, senderIdentities: [] };
   if (account.provider !== "google") return { ...view, senderIdentities: [{ email: account.email, displayName: "", isPrimary: true, isDefault: true }] };
   try {
     return { ...view, senderIdentities: await listGoogleSenders(await getAccessToken(env, account)) };
@@ -150,6 +152,16 @@ export async function disconnectAccount(
   ]);
 }
 
+export function assertAccountActive(account: StoredAccount) {
+  if (account.paused) throw new HttpError(409, "Connection paused. Resume this connection in Email settings before using it. No mailbox operation completed.");
+}
+
+export async function setAccountPaused(env: Env, userId: string, accountId: string, paused: boolean): Promise<AccountView> {
+  await getAccount(env, userId, accountId);
+  await env.DB.prepare("UPDATE email_accounts SET paused=?,updated_at=? WHERE id=? AND user_id=?").bind(paused ? 1 : 0, Date.now(), accountId, userId).run();
+  return accountWithSenders(env, await getAccount(env, userId, accountId));
+}
+
 export async function enableAccountSignIn(env: Env, userId: string, accountId: string): Promise<void> {
   const account = await getAccount(env, userId, accountId);
   const now = Date.now();
@@ -238,6 +250,7 @@ export async function saveAccount(
 }
 
 export async function getAccessToken(env: Env, account: StoredAccount): Promise<string> {
+  assertAccountActive(account);
   if (!account.token_expires_at || account.token_expires_at > Date.now() + 60_000) {
     return decrypt(account.encrypted_access_token, env.TOKEN_ENCRYPTION_KEY);
   }

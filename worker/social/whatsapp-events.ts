@@ -30,6 +30,7 @@ export async function queueWhatsApp(env:Env, entry:{id?:string;time?:number;chan
       accounts=(await env.DB.prepare("SELECT * FROM social_accounts WHERE provider='whatsapp' AND asset_id=? AND parent_id=? AND status!='revoked'").bind(metadata.phone_number_id,entry.id).all<SocialAccount>()).results;
     }
     for (const account of accounts) {
+      if (account.paused && field !== "account_update") continue;
       if (field !== "messages" && field !== "account_update" && !await env.DB.prepare("SELECT account_id FROM social_whatsapp_coexistence WHERE account_id=? AND status!='offboarded'").bind(account.id).first()) continue;
       const chunks:ObjectValue[]=[];
       if (field === "messages" || field === "smb_message_echoes") {
@@ -83,7 +84,7 @@ export async function processWhatsAppEvent(env:Env, accountId:string, event:Obje
       env.DB.prepare("UPDATE social_drafts SET state='superseded',approval_hash=NULL WHERE state='draft' AND thread_id IN (SELECT id FROM social_threads WHERE account_id=?)").bind(account.id),
     ]);return;
   }
-  if(account.status === "revoked")return;
+  if(account.paused || account.status === "revoked")return;
   if(field === "smb_app_state_sync") {
     await env.DB.prepare("UPDATE social_whatsapp_coexistence SET contacts_state='received',updated_at=? WHERE account_id=? AND status!='offboarded'").bind(Date.now(),account.id).run();return;
   }

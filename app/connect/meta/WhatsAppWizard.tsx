@@ -8,13 +8,13 @@ async function action<T>(name:string,args:Record<string,unknown>):Promise<T> {
   const response=await fetch("/api/social",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:name,args})});
   const result=await response.json();if(!response.ok)throw new Error(result.error||"Please try again.");return result;
 }
-export default function WhatsAppWizard({ initialBrandId = "" }: { initialBrandId?: string }){
+export default function WhatsAppWizard({ initialBrandId = "", initialGrantId = "", initialRecovery = "", initialMode = "", initialPhone = "" }: { initialBrandId?: string; initialGrantId?: string; initialRecovery?: string; initialMode?: string; initialPhone?: string }){
   const [loading,setLoading]=useState(true);
-  const [mode,setMode]=useState("coexistence");
-  const [brands,setBrands]=useState<Array<{id:string;name:string}>>([]),[brandId,setBrandId]=useState(initialBrandId),[grantId,setGrantId]=useState("");
-  const [wabaId,setWabaId]=useState(""),[assets,setAssets]=useState<Asset[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState(""),[message,setMessage]=useState("");
+  const [mode,setMode]=useState(initialGrantId || initialMode === "cloud" ? "cloud" : "coexistence");
+  const [brands,setBrands]=useState<Array<{id:string;name:string}>>([]),[brandId,setBrandId]=useState(initialBrandId),[grantId]=useState(initialGrantId);
+  const [wabaId,setWabaId]=useState(""),[assets,setAssets]=useState<Asset[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState(initialRecovery ? "Authorisation was cancelled, expired or failed. Please restart the connection." : ""),[message,setMessage]=useState("");
   const run=async(fn:()=>Promise<void>)=>{setBusy(true);setError("");try{await fn();}catch(e){setError(e instanceof Error?e.message:"Please try again.");}finally{setBusy(false);}};
-  useEffect(()=>{const query=new URLSearchParams(location.search);setBrandId(query.get("brand")||"");if(query.get("grant"))setMode("cloud");else if(query.get("mode")==="cloud")setMode("cloud");setGrantId(query.get("grant")||"");if(query.get("connection"))setError("Authorisation was cancelled, expired or failed. Please restart the connection.");void action<{brands:Array<{id:string;name:string}>}>("social_workspace_list",{}).then(r=>setBrands(r.brands)).catch(e=>setError(e.message)).finally(()=>setLoading(false));},[]);
+  useEffect(()=>{let active=true;void action<{brands:Array<{id:string;name:string}>}>("social_workspace_list",{}).then(r=>{if(active)setBrands(r.brands);}).catch(e=>{if(active)setError(e.message);}).finally(()=>{if(active)setLoading(false);});return()=>{active=false;};},[]);
   return <div className="setup-wizard meta-connect"><header><a href="/accounts">← Connections</a><p className="workspace-kicker">WHATSAPP BUSINESS</p><h1>Connect your business number</h1><p>Choose how you use WhatsApp today. Meta authorises the connection; SenderDeck then checks the number and message delivery.</p></header>
     <MetaChannelNav active="whatsapp" brandId={brandId}/>
     <ol className="connection-steps" aria-label="WhatsApp connection steps"><li className={!brandId ? "current" : "complete"}><span>1</span>Choose brand and number type</li><li className={brandId && !grantId ? "current" : ""}><span>2</span>Authorise with Meta</li><li className={grantId ? "current" : ""}><span>3</span>Verify connection and delivery</li></ol>
@@ -29,5 +29,5 @@ export default function WhatsAppWizard({ initialBrandId = "" }: { initialBrandId
       <button disabled={!/^\d{1,32}$/.test(wabaId)} onClick={()=>void run(async()=>{const result=await action<{assets:Asset[]}>("social_asset_list",{brandId,grantId,kind:"whatsapp",wabaId});setAssets(result.assets);if(!result.assets.length)setMessage("No accessible business phone numbers were returned.");})}>Find business numbers</button>
       {assets.map(asset=><article className="social-account" key={asset.assetId}><strong>{asset.name}</strong><p>{asset.assetId}</p><button disabled={!["available","this_brand"].includes(asset.assignment.state)} onClick={()=>void run(async()=>{const result=await action<{validation:{webhook:boolean}}>("social_asset_select",{brandId,grantId,provider:"whatsapp",assetId:asset.assetId,wabaId});setMessage(result.validation.webhook?"Number connected. Send a test inbound message to verify delivery before use.":"Number connected. The platform operator must subscribe the WhatsApp Business account to this app before replies can be sent.");})}>{asset.assignment.state === "this_brand"?"Reconnect":"Connect number"}</button></article>)}
       <a href={`/connect/meta?provider=whatsapp&brand=${encodeURIComponent(brandId)}`}>Restart authorisation</a>
-    </>}</fieldset>{mode === "coexistence"&&brandId&&<WhatsAppCoexistence key={brandId} brandId={brandId}/>}<p><a href={`/conversations?brand=${encodeURIComponent(brandId)}`}>Open brand conversations →</a></p></div>;
+    </>}</fieldset>{mode === "coexistence"&&brandId&&<WhatsAppCoexistence key={brandId} brandId={brandId} initialPhone={initialPhone}/>}<p><a href={`/conversations?brand=${encodeURIComponent(brandId)}`}>Open brand conversations →</a></p></div>;
 }

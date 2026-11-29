@@ -3,7 +3,7 @@ import type { EmailConnection, OverviewWorkspace, SocialConnection } from "./acc
 
 export const channelNames: Record<string, string> = { google: "Google", microsoft: "Microsoft", facebook: "Facebook", instagram: "Instagram", whatsapp: "WhatsApp", linkedin: "LinkedIn" };
 
-export function connectionStatus(account: { status: string; provider: string; expires_at?: number | null; capabilities: { messages?: string; comments?: string; needsValidation?: boolean; lastValidatedAt?: number | null; validationState?: string; messageBlockers?: string[] } }) {
+export function connectionStatus(account: { status: string; provider: string; paused?: number; expires_at?: number | null; capabilities: { messages?: string; comments?: string; needsValidation?: boolean; lastValidatedAt?: number | null; validationState?: string; messageBlockers?: string[] } }) {
   if (["revoked", "expired", "pending_authorization"].includes(account.status) || account.capabilities.validationState === "token_expired" || !!account.expires_at && account.expires_at <= Date.now()) return { label: "Reconnect", tone: "error" };
   if (account.status === "validation_failed") return { label: "Validation failed", tone: "error" };
   if (account.status === "limited") return { label: "Limited access", tone: "warning" };
@@ -16,6 +16,7 @@ export function connectionStatus(account: { status: string; provider: string; ex
 }
 
 export function connectionDetails(account: Parameters<typeof connectionStatus>[0]) {
+  if (account.paused) return "Connection paused. SenderDeck requests and enquiry processing are blocked. The provider connection is retained. Resume from Manage.";
   const status = connectionStatus(account);
   const last = account.capabilities.lastValidatedAt;
   const checked = typeof last === "number" && Number.isFinite(last) && last > 0
@@ -32,8 +33,8 @@ export default function ConnectionTable({ emails, accounts, workspace, query = "
 }) {
   const needle = query.trim().toLowerCase();
   const rows = [
-    ...emails.map(account => ({ key: `email:${account.id}`, provider: account.provider, name: account.label || account.email, detail: account.email, brand: "—", customer: "", search: account.senderIdentities?.map(identity => identity.email).join(" ") || "", status: account.senderDiscoveryError ? { label: "Needs attention", tone: "warning" } : { label: "Connected", tone: "ok" }, title: account.senderDiscoveryError || "Mailbox linked. Live provider access is checked when used.", href: `/settings#account-${encodeURIComponent(account.id)}` })),
-    ...accounts.map(account => ({ key: `social:${account.id}`, provider: account.provider, name: account.name, detail: "", brand: account.brand.name, customer: workspace?.customers.find(customer => customer.id === account.brand.customer_id)?.name || "", search: account.asset_id, status: connectionStatus(account), title: connectionDetails(account), href: `/conversations?brand=${encodeURIComponent(account.brand.id)}&account=${encodeURIComponent(account.id)}&tab=Connections` })),
+    ...emails.map(account => ({ key: `email:${account.id}`, provider: account.provider, name: account.label || account.email, detail: account.email, brand: "—", customer: "", health: "", search: account.senderIdentities?.map(identity => identity.email).join(" ") || "", status: account.paused ? { label: "Paused", tone: "warning" } : account.senderDiscoveryError ? { label: "Needs attention", tone: "warning" } : { label: "Connected", tone: "ok" }, title: account.paused ? "Connection paused. Resume in Email settings to allow SenderDeck requests. Provider connection retained." : account.senderDiscoveryError || "Mailbox linked. Live provider access is checked when used.", href: `/settings#account-${encodeURIComponent(account.id)}` })),
+    ...accounts.map(account => ({ key: `social:${account.id}`, provider: account.provider, name: account.name, detail: "", brand: account.brand.name, customer: workspace?.customers.find(customer => customer.id === account.brand.customer_id)?.name || "", health: account.paused ? connectionStatus(account).label : "", search: account.asset_id, status: account.paused ? { label: "Paused", tone: "warning" } : connectionStatus(account), title: connectionDetails(account), href: `/conversations?brand=${encodeURIComponent(account.brand.id)}&account=${encodeURIComponent(account.id)}&tab=Connections` })),
   ].filter(row => (provider === "all" || row.provider === provider) && `${row.name} ${row.detail} ${row.provider} ${channelNames[row.provider] || ""} ${row.brand} ${row.customer} ${row.search}`.toLowerCase().includes(needle));
   const failedBrands = workspace?.brands.filter(brand => failedBrandIds.includes(brand.id) && `${brand.name} ${workspace.customers.find(customer => customer.id === brand.customer_id)?.name || ""}`.toLowerCase().includes(needle)) || [];
   return <div className="connections-table-wrap"><table className="connections-table" aria-label="Connected accounts">
@@ -43,7 +44,7 @@ export default function ConnectionTable({ emails, accounts, workspace, query = "
         <td><strong>{row.name}</strong>{row.detail && row.detail !== row.name && <small>{row.detail}</small>}</td>
         <td><span className="provider-label"><ProviderIcon provider={row.provider} size={18}/>{channelNames[row.provider] || row.provider}</span></td>
         <td>{row.brand}{row.customer && row.customer !== row.brand && <small>{row.customer}</small>}</td>
-        <td><span className={`connection-state ${row.status.tone}`} title={row.title}>{row.status.label}</span>{row.status.label === "Needs validation" && <small><a href={row.href} title="Open Manage, then choose Recheck access">Recheck access</a></small>}</td>
+        <td><span className={`connection-state ${row.status.tone}`} title={row.title}>{row.status.label}</span>{row.health && <small>{row.health}</small>}{row.status.label === "Needs validation" && <small><a href={row.href} title="Open Manage, then choose Recheck access">Recheck access</a></small>}</td>
         <td><a href={row.href} aria-label={`Manage ${row.name}${row.brand !== "—" ? ` for ${row.brand}` : ""}`}>Manage</a></td>
       </tr>)}
       {failedBrands.map(brand => <tr key={`failed:${brand.id}`}><td>Accounts not loaded</td><td>—</td><td>{brand.name}</td><td><span className="connection-state error">Unavailable</span></td><td><a href={`/conversations?brand=${encodeURIComponent(brand.id)}&tab=Connections`}>Manage</a></td></tr>)}

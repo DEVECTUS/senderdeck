@@ -78,6 +78,7 @@ export interface Env {
 export type Provider = "google" | "microsoft";
 
 export interface StoredAccount {
+  paused?: number;
   id: string;
   user_id: string;
   provider: Provider;
@@ -93,6 +94,7 @@ export interface StoredAccount {
 }
 
 export interface AccountView {
+  paused?: boolean;
   signInEnabled?: boolean;
   id: string;
   provider: Provider;
