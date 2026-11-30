@@ -5,7 +5,12 @@ import { oauthBrowserCookie, oauthBrowserRedirect, requireOAuthBrowser } from ".
 import { admins, assertSocialAccountActive, audit, brandFor, id, json, type History, type HistoryItem, type SocialAccount, type Thread } from "./model";
 
 export const youtubeScope = "https://www.googleapis.com/auth/youtube.readonly";
-const callbackPath = "/oauth/social/youtube/callback";
+// Reuse the registered Google web-client callback; purpose-bound state routes
+// YouTube before the mailbox handler without changing Gmail scopes or tokens.
+const callbackPath = "/oauth/google/callback";
+export function isYoutubeCallback(url:URL) {
+  return url.pathname === "/oauth/social/youtube/callback" || (url.pathname === callbackPath && url.searchParams.get("state")?.startsWith("youtube:") === true);
+}
 const coverageGap = "Published video comments only. Held comments, spam, community posts and live chat are not included.";
 type Channel = { id: string; name: string };
 type Grant = { kind: "youtube"; accessToken: string; refreshToken?: string; expiresAt: number; scopes: string[]; channels: Channel[] };
@@ -52,14 +57,14 @@ async function channels(token: string) {
 }
 export async function youtubeOAuth(request: Request, env: Env): Promise<Response | null> {
   const url = new URL(request.url);
-  if (!["/oauth/social/youtube/start", callbackPath].includes(url.pathname)) return null;
+  if (url.pathname !== "/oauth/social/youtube/start" && !isYoutubeCallback(url)) return null;
   if (request.method !== "GET") throw new HttpError(405, "Method not allowed.");
   configured(env);
   const user = await requireUserId(request, env);
   if (url.pathname.endsWith("/start")) {
     const brandId = url.searchParams.get("brand") || "";
     await brandFor(env, user, brandId, admins);
-    const state = randomBase64Url(), verifier = randomBase64Url();
+    const state = `youtube:${randomBase64Url()}`, verifier = randomBase64Url();
     const redirect = origin(env) + callbackPath;
     await env.DB.prepare("INSERT INTO social_grants (id,brand_id,user_id,encrypted,expires_at) VALUES (?,?,?,?,?)")
       .bind(`youtube-oauth:${await sha256Base64Url(state)}`, brandId, user, await encrypt(JSON.stringify({ kind: "youtube_oauth", verifier, redirect }), env.TOKEN_ENCRYPTION_KEY), Date.now() + 600000).run();
@@ -75,7 +80,7 @@ export async function youtubeOAuth(request: Request, env: Env): Promise<Response
   if (!row) throw new HttpError(409, "This YouTube connection expired or was already used. Start again.");
   await brandFor(env, user, row.brand_id, admins);
   const proof = json<{ kind: string; verifier: string; redirect: string }>(await decrypt(row.encrypted, env.TOKEN_ENCRYPTION_KEY));
-  if (proof.kind !== "youtube_oauth" || proof.redirect !== origin(env) + callbackPath) throw new HttpError(403, "YouTube connection purpose mismatch.");
+  if (proof.kind !== "youtube_oauth" || proof.redirect !== origin(env) + url.pathname) throw new HttpError(403, "YouTube connection purpose mismatch.");
   const destination = new URL("/connect/youtube", origin(env)); destination.searchParams.set("brand", row.brand_id);
   if (url.searchParams.has("error") || !url.searchParams.get("code")) destination.searchParams.set("connection", "cancelled");
   else {

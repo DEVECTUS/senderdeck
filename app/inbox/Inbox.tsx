@@ -1,9 +1,10 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import DataLoading from "../DataLoading";
+import FeedCheck from "./FeedCheck";
 import ProviderIcon from "../ProviderIcon";
 import { channelNames } from "../ConnectionTable";
-import { discoverInbox, feedsFor, filterThreads, mergeThreads, readFeeds, socialRequest, type Feed, type History, type InboxAccount, type InboxBrand, type InboxPage, type InboxThread } from "./inbox-data";
+import { accountLabel, createFeedReader, discoverInbox, feedsFor, filterThreads, mergeThreads, readFeeds, socialRequest, type Feed, type History, type InboxAccount, type InboxBrand, type InboxPage, type InboxThread } from "./inbox-data";
 const readable=(value:string)=>value.replaceAll("_"," ");
 const threadKey=(thread:InboxThread)=>`${thread.account.id}:${thread.kind}:${thread.id}`;
 const time=(at?:number|null)=>at ? new Intl.DateTimeFormat("en-AU",{dateStyle:"medium",timeStyle:"short"}).format(at) : "Date unavailable";
@@ -15,14 +16,17 @@ export default function Inbox() {
   const detailRequest=useRef<AbortController|null>(null),pageRequest=useRef<AbortController|null>(null);
   useEffect(()=>{
     const controller=new AbortController();
-    void discoverInbox(controller.signal).then(async result=>{
-      if(controller.signal.aborted)return;
-      setWorkspace(result);const initial=feedsFor(result.accounts);setFeeds(initial);
-      await readFeeds(initial,controller.signal,feed=>{
-        setFeeds(current=>current.map(f=>f.key===feed.key?feed:f));
-        if(feed.page)setThreads(current=>mergeThreads(current,feed.page!.threads.map(t=>({...t,account:feed.account}))));
-      });
-    }).catch(e=>{if(!controller.signal.aborted)setError(e.message);}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});
+    const seen=new Set<string>(),checks:Promise<void>[]=[];
+    const reader=createFeedReader(controller.signal,feed=>{
+      setFeeds(current=>current.map(f=>f.key===feed.key?feed:f));
+      if(feed.page)setThreads(current=>mergeThreads(current,feed.page!.threads.map(t=>({...t,account:feed.account}))));
+    });
+    void discoverInbox(controller.signal,fetch,result=>{
+      setWorkspace(result);
+      const added=feedsFor(result.accounts.filter(a=>!seen.has(a.id)));
+      for(const feed of added)seen.add(feed.account.id);
+      if(added.length){setFeeds(current=>[...current,...added]);checks.push(reader.add(added));}
+    }).then(async()=>{await Promise.all(checks);}).catch(e=>{if(!controller.signal.aborted)setError(e.message);}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return()=>controller.abort();
   },[refresh]);
   useEffect(()=>()=>{detailRequest.current?.abort();pageRequest.current?.abort();},[]);
@@ -51,25 +55,37 @@ export default function Inbox() {
     }catch(e){if(!controller.signal.aborted)setFeeds(current=>current.map(f=>f.key===feed.key?{...f,error:e instanceof Error?e.message:"This page could not be loaded."}:f));}
     finally{if(!controller.signal.aborted)setPaging("");}
   }
+  async function retry(feed:Feed){
+    pageRequest.current?.abort();const controller=new AbortController();pageRequest.current=controller;setPaging(feed.key);
+    setFeeds(current=>current.map(f=>f.key===feed.key?{...f,loading:true,error:undefined}:f));
+    try{
+      if(feed.blocked)await socialRequest("social_account_validate",{brandId:feed.account.brand.id,accountId:feed.account.id},controller.signal);
+      await readFeeds([{...feed,blocked:false}],controller.signal,updated=>{
+        setFeeds(current=>current.map(f=>f.key===updated.key?updated:f));
+        if(updated.page)setThreads(current=>mergeThreads(current,updated.page!.threads.map(t=>({...t,account:feed.account}))));
+      });
+    }catch(e){if(!controller.signal.aborted)setFeeds(current=>current.map(f=>f.key===feed.key?{...f,loading:false,error:e instanceof Error?e.message:"This account could not be checked."}:f));}
+    finally{if(!controller.signal.aborted)setPaging("");}
+  }
   const visible=filterThreads(threads,{brand,account,channel,kind,query});
   const visibleFeeds=feeds.filter(f=>(!brand||f.account.brand.id===brand)&&(!account||f.account.id===account)&&(!channel||f.account.provider===channel)&&(!kind||f.kind===kind));
   const availableAccounts=workspace.accounts.filter(a=>(!brand||a.brand.id===brand)&&(!channel||a.provider===channel));
   return <>
-    <header className="workspace-heading"><div><p className="workspace-kicker">ALL BRANDS</p><h1>Social inbox</h1><p>Facebook and Instagram messages, plus comments and replies from connected channels.</p></div><div className="inbox-heading-actions"><a className="secondary dark" href="/connect/youtube">Connect YouTube</a><button disabled={loading} onClick={reload}>{loading?"Checking accounts…":"Refresh inbox"}</button></div></header>
-    <div className="inbox-scope-note"><strong>Available provider results</strong><span>Results arrive in pages. Search covers loaded text; open a conversation to read its messages. YouTube covers published video comments and replies. Coverage limits and failed accounts are shown below.</span></div>
+    <header className="workspace-heading"><div><p className="workspace-kicker">ALL BRANDS</p><h1>Social inbox</h1><p>Messages and comments across your connected accounts.</p></div><div className="inbox-heading-actions"><a className="secondary dark" href="/connect/youtube">Connect YouTube</a><button disabled={loading} onClick={reload}>{loading?"Checking accounts…":"Refresh inbox"}</button></div></header>
+    <div className="inbox-brief-note"><span>{visible.length} loaded threads{loading?" · Checking accounts…":""}</span><details><summary>Coverage</summary><p>Results load in pages. Search covers loaded text. Open a thread for its messages. YouTube includes published video comments and replies; some history is unavailable.</p></details></div>
     <section className="inbox-filters" aria-label="Inbox filters">
       <label>Brand<select value={brand} onChange={e=>{setBrand(e.target.value);setAccount("");clearDetail();}}><option value="">All brands</option>{workspace.brands.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
       <label>Channel<select value={channel} onChange={e=>{setChannel(e.target.value);setAccount("");clearDetail();}}><option value="">All channels</option>{["facebook","instagram","youtube"].map(p=><option key={p} value={p}>{channelNames[p]}</option>)}</select></label>
-      <label>Account<select value={account} onChange={e=>{setAccount(e.target.value);clearDetail();}}><option value="">All accounts</option>{availableAccounts.map(a=><option key={a.id} value={a.id}>{a.name} · {a.brand.name}</option>)}</select></label>
+      <label>Account<select value={account} onChange={e=>{setAccount(e.target.value);clearDetail();}}><option value="">All accounts</option>{availableAccounts.map(a=><option key={a.id} value={a.id}>{accountLabel(a)}</option>)}</select></label>
       <label>Type<select value={kind} onChange={e=>{setKind(e.target.value);clearDetail();}}><option value="">Messages & comments</option><option value="message">Messages</option><option value="comment">Comments</option></select></label>
       <label className="inbox-search">Search loaded text<input type="search" value={query} onChange={e=>{setQuery(e.target.value);clearDetail();}} placeholder="Text, account or brand…"/></label>
     </section>
     {(error||workspace.errors.length>0)&&<div className="inbox-error" role="alert">{error&&<p>{error}</p>}{workspace.errors.map(e=><p key={e}>{e}</p>)}</div>}
     {loading&&<DataLoading label="Checking connected accounts…" compact/>}
-    <details className="inbox-coverage" open={visibleFeeds.some(f=>!!f.error)}><summary>Account checks · {visibleFeeds.filter(f=>!!f.page).length} checked / {visibleFeeds.length} feeds · {visible.length} loaded threads</summary><div className="inbox-check-grid">{visibleFeeds.map(f=><article key={f.key} className={f.error?"inbox-check-error":""}><strong><ProviderIcon provider={f.account.provider} size={16}/>{f.account.name} · {f.kind==="message"?"Messages":"Comments"}</strong><small>{f.account.brand.name} · {f.account.customer}</small><p>{f.loading?"Checking…":f.error||(!f.page?(loading?"Waiting to check…":"Not checked."):f.page.coverage.complete?"This provider page was retrieved.":"Partial coverage")}</p>{f.page?.coverage.gaps.map(g=><small key={g}>{readable(g)}</small>)}{f.page?.ordering&&<small>{f.page.ordering}</small>}{f.page?.nextCursor&&<button disabled={!!paging||loading} onClick={()=>void more(f)}>{paging===f.key?"Loading…":"Load next page"}</button>}{f.account.paused&&<a href={`/conversations?brand=${encodeURIComponent(f.account.brand.id)}&account=${encodeURIComponent(f.account.id)}&tab=Connections`}>Manage connection</a>}</article>)}</div></details>
+    <details className="inbox-coverage"><summary>Account checks · {visibleFeeds.filter(f=>!!f.page).length} loaded · {visibleFeeds.filter(f=>!!f.error).length} need attention</summary><div className="inbox-check-list">{visibleFeeds.map(f=><FeedCheck key={f.key} feed={f} busy={!!paging} onMore={()=>void more(f)} onRetry={()=>void retry(f)}/>)}</div></details>
     {!loading&&!workspace.accounts.length?<div className="inbox-empty"><h2>No supported accounts connected</h2><p>Connect Facebook, Instagram or YouTube to a brand, then refresh this inbox.</p><a href="/accounts">Open Connections →</a></div>:<section className="inbox-reader" aria-label="Messages and comments">
       <div className="inbox-list" aria-label="Loaded threads">{visible.map(t=><button key={threadKey(t)} className={selected&&threadKey(selected)===threadKey(t)?"selected":""} onClick={()=>void read(t)}><span className="inbox-thread-meta"><ProviderIcon provider={t.account.provider} size={18}/>{channelNames[t.account.provider]}<span>{t.kind==="message"?"Message":"Comments"}</span></span><strong>{t.account.name}</strong><small>{t.account.brand.name} · {t.account.customer}</small><p>{t.preview?.map(p=>`${p.senderName?`${p.senderName}: `:""}${p.text}`).join(" · ") || t.postContext?.text || "Open conversation to read messages"}</p><span className="inbox-thread-footer"><time>{time(t.last_inbound_at)}</time><span>{readable(t.status)}</span></span></button>)}{!visible.length&&!loading&&<div className="inbox-empty"><h2>No loaded threads match</h2><p>Review account checks and coverage above. This does not establish that the provider inbox is empty.</p></div>}</div>
-      <div className="inbox-detail" aria-busy={reading}>{selected?<><header><div><p>{selected.account.brand.name} · {selected.account.customer}</p><h2>{selected.account.name}</h2><span>{channelNames[selected.account.provider]} · {selected.kind==="message"?"Message conversation":"Comment thread"}</span></div><button className="secondary" onClick={clearDetail}>Close</button></header>{reading&&<DataLoading label="Reading thread…" compact/>}{readError&&<p role="alert" className="inbox-error">{readError}</p>}{history&&<><div className="inbox-history-note"><strong>{history.coverage.complete?"Available history retrieved":"History has coverage limits"}</strong>{history.coverage.gaps.map(g=><p key={g}>{readable(g)}</p>)}</div><div className="inbox-messages">{history.items.map(i=><article key={i.id} className={i.role==="post_context"?"inbox-post-context":""}><header><strong>{i.role==="post_context"?"Post context":i.senderName||i.from}</strong><time>{time(i.at)}</time></header><p>{i.text||"No readable text"}</p>{i.parentId&&<small>Reply</small>}{i.attachments&&<small>Review attachments in the provider app.</small>}</article>)}</div>{history.nextCursor&&<button disabled={reading} onClick={()=>void read(selected,true)}>Load more comments and replies</button>}{history.coverage.sourceUrl&&/^https:\/\/(www\.)?(facebook\.com|instagram\.com|youtube\.com)\//.test(history.coverage.sourceUrl)&&<a target="_blank" rel="noopener noreferrer" href={history.coverage.sourceUrl}>Open original thread ↗</a>}</>}<footer>{selected.account.provider==="youtube"?<a target="_blank" rel="noopener noreferrer" href="https://studio.youtube.com/">Reply in YouTube Studio ↗</a>:<a href={`/conversations?brand=${encodeURIComponent(selected.account.brand.id)}&account=${encodeURIComponent(selected.account.id)}`}>Open brand workspace to prepare a reply →</a>}</footer></>:<div className="inbox-empty"><div className="inbox-empty-mark" aria-hidden="true">↗</div><h2>Select a message or comment thread</h2><p>Read the available history here. Your brand and account remain visible throughout.</p></div>}</div>
+      <div className="inbox-detail" aria-busy={reading}>{selected?<><header><div><p>{selected.account.brand.name} · {selected.account.customer}</p><h2>{selected.account.name}</h2><span>{channelNames[selected.account.provider]} · {selected.kind==="message"?"Message conversation":"Comment thread"}</span></div><button className="secondary" onClick={clearDetail}>Close</button></header>{reading&&<DataLoading label="Reading thread…" compact/>}{readError&&<p role="alert" className="inbox-error">{readError}</p>}{history&&<><div className="inbox-history-note"><strong>{history.coverage.complete?"History loaded":"Limited history"}</strong>{history.coverage.gaps.length>0&&<details><summary>Details</summary>{history.coverage.gaps.map(g=><p key={g}>{readable(g)}</p>)}</details>}</div><div className="inbox-messages">{history.items.map(i=><article key={i.id} className={i.role==="post_context"?"inbox-post-context":""}><header><strong>{i.role==="post_context"?"Post context":i.senderName||i.from}</strong><time>{time(i.at)}</time></header><p>{i.text||"No readable text"}</p>{i.parentId&&<small>Reply</small>}{i.attachments&&<small>Review attachments in the provider app.</small>}</article>)}</div>{history.nextCursor&&<button disabled={reading} onClick={()=>void read(selected,true)}>Load more comments and replies</button>}{history.coverage.sourceUrl&&/^https:\/\/(www\.)?(facebook\.com|instagram\.com|youtube\.com)\//.test(history.coverage.sourceUrl)&&<a target="_blank" rel="noopener noreferrer" href={history.coverage.sourceUrl}>Open original thread ↗</a>}</>}<footer>{selected.account.provider==="youtube"?<a target="_blank" rel="noopener noreferrer" href="https://studio.youtube.com/">Reply in YouTube Studio ↗</a>:<a href={`/conversations?brand=${encodeURIComponent(selected.account.brand.id)}&account=${encodeURIComponent(selected.account.id)}`}>Open brand workspace to prepare a reply →</a>}</footer></>:<div className="inbox-empty"><div className="inbox-empty-mark" aria-hidden="true">↗</div><h2>Select a message or comment thread</h2><p>Read the available history here. Your brand and account remain visible throughout.</p></div>}</div>
     </section>}
   </>;
 }

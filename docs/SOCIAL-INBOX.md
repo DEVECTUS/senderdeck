@@ -13,7 +13,7 @@ The screen reads data. Facebook/Instagram reply preparation stays in the existin
 ## Connecting YouTube
 
 1. The application owner enables **YouTube Data API v3** in the Google Cloud project containing the existing Google OAuth client.
-2. Register the exact authorised redirect URI `https://senderdeck.devectus.com.au/oauth/social/youtube/callback` on that web client. Preserve existing Gmail and sign-in redirect URIs.
+2. YouTube reuses the existing registered Google redirect URI `https://senderdeck.devectus.com.au/oauth/google/callback`. Purpose-prefixed one-use state routes YouTube separately from Gmail. No new redirect URI is needed; preserve existing Gmail and sign-in registrations.
 3. Configure `https://www.googleapis.com/auth/youtube.readonly` for the YouTube consent flow and satisfy Google's testing/verification requirements. Existing Gmail consent does not authorise a YouTube channel. No Google settings were changed as part of the inbox code implementation.
 4. In SenderDeck, open **Social inbox → Connect YouTube**, choose a brand, and continue with Google using the identity or Brand Account that owns the channel. Only customer owners/admins can connect channels.
 5. Choose the returned authorised channel. The server verifies live channel membership and refuses to transfer a channel belonging to another brand. Refresh Social inbox to load its published video comments.
@@ -24,10 +24,19 @@ Published video comments and replies are supported. Held comments, spam, communi
 
 ## Validation and release
 
-- Build and typecheck passed; 28 rendered-page tests and 349 unit tests passed.
+- Build and typecheck passed; 28 rendered-page tests and 357 unit tests passed.
 - Dedicated tests cover all-brand discovery, partial failures, independent cursors, paused/aborted requests, filters, thread identity collisions, OAuth browser/owner binding and PKCE, insufficient consent, channel ownership, token refresh, cursor scope, read-only send barriers and cross-origin writes.
 - Native Windows browser QA could not complete because browser control could not reliably identify the browser URL. The local synthetic preview was reachable; no interactive visual verification is claimed.
 - The production deployment must preserve the existing public site audience and all existing runtime secrets. Source and archive are prepared together by the Sites workflow helper. Real-data checks use the existing SenderDeck connector and authenticated browser, without changing brand policies or provider permissions.
 - Rollback uses the previously deployed saved Site version. No new schema migration needs rollback. Do not revoke existing account grants to roll back the interface.
 
 References: [comment thread listing](https://developers.google.com/youtube/data/reference/rest/v3/commentThreads/list), [reply listing](https://developers.google.com/youtube/data/reference/rest/v3/comments/list), [channel membership](https://developers.google.com/youtube/data/reference/rest/v3/channels/list), [Google web-server OAuth](https://developers.google.com/identity/protocols/oauth2/web-server).
+
+
+## Loading and compact status update — 30 November 2026
+
+Ready brands now publish results while slower brand discovery continues. A shared four-slot queue starts the next feed as soon as a slot becomes free. Known failed connections and freshly unavailable capabilities show a short status and an explicit retry instead of repeating expensive automatic access checks. Concurrent checks of the same saved credentials share one in-flight validation within an isolate. Comment previews use up to three parallel reads under the existing provider time/request budget. Individual browser requests have a 45-second timeout. No history cache or browser storage of customer messages was added.
+
+Account filter options include platform, account/handle and brand. Account checks are collapsed by default and use compact rows with platform/account, short status and actions. Diagnostic coverage and error text sits behind Details; numeric pause flags never render as stray zeroes. Thread coverage details are also collapsed.
+
+The YouTube redirect mismatch is corrected by reusing the existing registered Google callback with purpose-prefixed, browser/owner-bound one-use state and PKCE. The legacy YouTube callback remains recognised only for an already-issued matching state; newly started connections use the registered callback. No provider-console permissions or credentials were changed.

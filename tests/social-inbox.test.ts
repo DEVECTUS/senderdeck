@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { discoverInbox, feedsFor, filterThreads, mergeThreads, readFeeds, type InboxAccount, type InboxThread } from "../app/inbox/inbox-data";
+import { accountLabel, createFeedReader, discoverInbox, feedsFor, filterThreads, mergeThreads, readFeeds, type InboxAccount, type InboxThread } from "../app/inbox/inbox-data";
 const brand={id:"one",name:"First brand",customer_id:"customer",role:"owner"};
 const account:InboxAccount={id:"fb",name:"Page",provider:"facebook",asset_id:"page",status:"connected",brand,customer:"Company"};
 test("combined discovery keeps accessible brands separate and reports partial failures",async()=>{
@@ -43,4 +43,50 @@ test("aborted checks cannot publish stale results",async()=>{
   const request=(async()=>{controller.abort();return Response.json({threads:[],coverage:{complete:true,pages:1,gaps:[]}});}) as typeof fetch;
   await readFeeds(feedsFor([account]),controller.signal,f=>{if(!f.loading)late++;},request);
   assert.equal(late,0);
+});
+
+test("account choices identify the platform, handle and brand",()=>{
+  assert.equal(accountLabel(account),"Facebook · Page · First brand");
+  assert.equal(accountLabel({...account,provider:"instagram",name:"carturntableaustralia"}),"Instagram · @carturntableaustralia · First brand");
+  assert.equal(accountLabel({...account,provider:"instagram",name:"@already"}),"Instagram · @already · First brand");
+});
+
+test("known failed and freshly unavailable capabilities do not block healthy feed reads",async()=>{
+  const feeds=feedsFor([account,{...account,id:"failed",status:"validation_failed"},{...account,id:"limited",capabilities:{validationState:"current",messages:"unavailable",comments:"available"}}]);
+  const calls:string[]=[];
+  await readFeeds(feeds,new AbortController().signal,()=>{},(async(_url,init)=>{
+    const {args}=JSON.parse(String(init?.body));calls.push(`${args.accountId}:${args.kind}`);
+    return Response.json({threads:[],coverage:{complete:true,pages:1,gaps:[]}});
+  }) as typeof fetch);
+  assert.deepEqual(calls.sort(),["fb:comment","fb:message","limited:comment"]);
+  assert.ok(feeds.find(f=>f.account.id==="failed")!.error);
+});
+
+test("a slow feed does not hold the next account behind a batch barrier",async()=>{
+  const releases=new Map<string,()=>void>();let active=0,peak=0;
+  let fifth!:()=>void;const fifthStarted=new Promise<void>(resolve=>{fifth=resolve;});
+  const request=(async(_url,init)=>{
+    const {args}=JSON.parse(String(init?.body));active++;peak=Math.max(peak,active);
+    if(args.accountId==="5")fifth();
+    await new Promise<void>(resolve=>releases.set(args.accountId,resolve));active--;
+    return Response.json({threads:[],coverage:{complete:true,pages:1,gaps:[]}});
+  }) as typeof fetch;
+  const reader=createFeedReader(new AbortController().signal,()=>{},request);
+  const done=reader.add(feedsFor(["1","2","3","4","5"].map(id=>({...account,id,provider:"youtube"}))));
+  assert.equal(releases.size,4);releases.get("2")!();await fifthStarted;
+  assert.ok(releases.has("5"));assert.equal(peak,4);
+  for(const release of releases.values())release();await done;
+});
+
+test("account discovery publishes a ready brand before a slower brand finishes",async()=>{
+  let finishSlow!:()=>void;let ready!:()=>void;const firstReady=new Promise<void>(resolve=>{ready=resolve;});
+  const request=(async(_url,init)=>{
+    const {action,args}=JSON.parse(String(init?.body));
+    if(action==="social_workspace_list")return Response.json({brands:[brand,{...brand,id:"slow"}],customers:[]});
+    if(args.brandId==="slow")await new Promise<void>(resolve=>{finishSlow=resolve;});
+    return Response.json({accounts:[{...account,id:args.brandId}]});
+  }) as typeof fetch;
+  let slowPublished=false;
+  const done=discoverInbox(new AbortController().signal,request,result=>{if(result.accounts.some(a=>a.id==="one"))ready();if(result.accounts.some(a=>a.id==="slow"))slowPublished=true;});
+  await firstReady;assert.equal(slowPublished,false);finishSlow();await done;assert.equal(slowPublished,true);
 });

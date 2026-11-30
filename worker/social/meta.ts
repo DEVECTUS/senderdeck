@@ -317,8 +317,7 @@ export async function inbox(env: Env, account: SocialAccount, kind: "message" | 
   if (kind === "comment") {
     result.coverage.gaps.push("promoted_and_unpublished_ad_comments_not_verified_use_meta_business_suite", "provider_root_order_is_not_a_complete_recent_comment_search");
   }
-  const threads = [];
-  for (const row of result.rows) {
+  const previewRow = async (row: GraphObject) => {
     const preview: HistoryItem[] = []; let previewComplete = false; let previewError: string | null = null;
     if (kind === "comment") {
       try {
@@ -329,10 +328,13 @@ export async function inbox(env: Env, account: SocialAccount, kind: "message" | 
       } catch (error) { previewError = error instanceof ReadLimit ? "read_budget_reached" : "comment_preview_unavailable"; result.coverage.gaps.push(previewError); }
     }
     const inbound = preview.filter(i => i.from !== "unknown" && i.from !== account.asset_id && i.from !== account.parent_id && i.at !== null);
-    threads.push({ providerId: String(row.id), sourceUrl: typeof (row.permalink_url || row.permalink) === "string" ? String(row.permalink_url || row.permalink) : null,
+    return { providerId: String(row.id), sourceUrl: typeof (row.permalink_url || row.permalink) === "string" ? String(row.permalink_url || row.permalink) : null,
       context: { text: String(row.caption || row.message || "").slice(0, 2000), at: item(row).at }, preview, previewComplete, previewError,
-      lastInboundAt: inbound.length ? Math.max(...inbound.map(i => i.at!)) : null });
-  }
+      lastInboundAt: inbound.length ? Math.max(...inbound.map(i => i.at!)) : null };
+  };
+  const threads = [];
+  // Bound parallel preview reads under the existing shared time/request budget.
+  for(let start=0;start<result.rows.length;start+=3)threads.push(...await Promise.all(result.rows.slice(start,start+3).map(previewRow)));
   threads.sort((a, b) => (b.lastInboundAt || 0) - (a.lastInboundAt || 0));
   result.coverage.gaps = [...new Set(result.coverage.gaps)];
   return { threads, coverage: result.coverage, nextCursor, source: source === "ad_creatives" ? "selected_ad_account_creatives" : kind === "comment" ? account.provider === "facebook" ? source === "ads" ? "page_ads_posts" : "page_feed" : "instagram_media" : "conversations", ordering: "Observed incoming comments within this root page only; paginate and read each full thread. Instagram ordered_comments follows Instagram display order, not a complete recent-comment sort.", coverageDiagnostics: commentCoverageDiagnostics(account, source) };

@@ -21,8 +21,18 @@ interface Draft { id: string; thread_id: string; snapshot_id: string; brand_revi
 interface DraftBody { text: string; attachments: never[]; target: string; assessment: ReturnType<typeof assess>; sourceUrl: string | null; acknowledgeHistoryGap?: boolean }
 const now = () => Date.now();
 const arg = (a: Args, key: string, max?: number) => str(a[key], key, max);
+const validations = new WeakMap<Env["DB"], Map<string,Promise<SocialAccount>>>();
 export async function refreshAccount(env: Env, account: SocialAccount) {
   assertSocialAccountActive(account);
+  let pendingByAccount=validations.get(env.DB);
+  if(!pendingByAccount){pendingByAccount=new Map();validations.set(env.DB,pendingByAccount);}
+  const key=JSON.stringify([account.id,account.token,account.user_token,account.permissions,account.paused]);
+  let pending=pendingByAccount.get(key);
+  if(!pending){pending=refreshAccountWork(env,account);pendingByAccount.set(key,pending);}
+  try{Object.assign(account,await pending);return account;}
+  finally{if(pendingByAccount.get(key)===pending)pendingByAccount.delete(key);}
+}
+async function refreshAccountWork(env: Env, account: SocialAccount) {
   try {
     const live = await validateConnection(env, account);
     account.status = live.status; account.validation = JSON.stringify(live.validation); account.validated_at = now();

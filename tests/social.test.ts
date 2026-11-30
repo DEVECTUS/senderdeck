@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import test, { type TestContext } from "node:test";
-import { socialAction, readThread } from "../worker/social/service";
+import { socialAction, readThread, refreshAccount } from "../worker/social/service";
 import { defaultProfile, assess, validateProfile } from "../worker/social/policy";
 import { accountFor, brandFor, notice, safeAccount, maintenanceStatus, type SocialAccount, type Thread, type History } from "../worker/social/model";
 import { graphPages, readHistory, platformStatus, capabilities, discover, validateConnection, inbox } from "../worker/social/meta";
@@ -1528,4 +1528,14 @@ test("paused WhatsApp skips signed inbound messages and queued processing", asyn
   await processWhatsAppEvent(f.env,f.account.id,{field:"messages",messages:[message]});
   assert.equal(f.sql.prepare("SELECT count(*) n FROM social_whatsapp_messages").get()!.n,0);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM social_threads").get()!.n,1);
+});
+
+
+test("simultaneous message and comment checks share validation for the same grant",async t=>{
+  const f=await fixture(),mock=provider(t);
+  await refreshAccount(f.env,{...f.account});const single=mock.seen.length;mock.seen.splice(0);
+  const first={...f.account},second={...f.account};
+  await Promise.all([refreshAccount(f.env,first),refreshAccount(f.env,second)]);
+  assert.ok(single>0);assert.equal(mock.seen.length,single);
+  assert.equal(first.validated_at,second.validated_at);assert.equal(second.status,"connected");
 });

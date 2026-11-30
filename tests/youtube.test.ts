@@ -37,7 +37,7 @@ async function fixture(t:TestContext){
     const started=await youtubeOAuth(request(`/oauth/social/youtube/start?brand=${brand.brandId}`),env);assert.equal(started!.status,302);
     const authorization=new URL(started!.headers.get("location")!);const value=authorization.searchParams.get("state")!;
     const cookie=started!.headers.get("set-cookie")!.split(";")[0];
-    return{authorization,value,cookie,path:`/oauth/social/youtube/callback?state=${value}&code=synthetic-code`};
+    return{authorization,value,cookie,path:`${new URL(authorization.searchParams.get("redirect_uri")!).pathname}?state=${encodeURIComponent(value)}&code=synthetic-code`};
   }
   async function connect(){const flow=await consent();const callback=await youtubeOAuth(request(flow.path,flow.cookie),env);const grantId=new URL(callback!.headers.get("location")!).searchParams.get("grant")!;const result=await socialAction("social_youtube_select",{brandId:brand.brandId,grantId,channelId},env,"alice") as {accountId:string};return result.accountId;}
   return{sql,env,brandId:brand.brandId,request,consent,connect,state};
@@ -86,4 +86,16 @@ test("expired YouTube tokens refresh only this channel and insufficient consent 
   const flow=await f.consent();f.state.scope="openid email";await assert.rejects(youtubeOAuth(f.request(flow.path,flow.cookie),f.env),/did not grant/);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM social_accounts").get()!.n,1);
   const response=await handleSocial(new Request("https://senderdeck.test/api/social",{method:"POST",headers:{origin:"https://other.test","content-type":"application/json","x-dev-user-email":"alice"},body:JSON.stringify({action:"social_youtube_select",args:{brandId:f.brandId}})}),f.env,()=>{});assert.equal(response!.status,403);
+});
+
+
+test("YouTube uses the registered Google callback while ordinary Gmail callbacks stay separate",async t=>{
+  const f=await fixture(t),flow=await f.consent();
+  assert.equal(flow.authorization.searchParams.get("redirect_uri"),"https://senderdeck.test/oauth/google/callback");
+  assert.ok(flow.value.startsWith("youtube:"));
+  assert.equal(await youtubeOAuth(f.request("/oauth/google/callback?state=ordinary-mail-state&code=mail-code"),f.env),null);
+  assert.equal(await handleSocial(f.request("/oauth/google/callback?state=ordinary-mail-state&code=mail-code"),f.env,()=>{}),null);
+  const response=await handleSocial(f.request(flow.path,flow.cookie),f.env,()=>{});
+  assert.equal(response!.status,303);assert.match(response!.headers.get("location")!,/connect\/youtube.*grant=/);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM email_accounts").get()!.n,0);
 });

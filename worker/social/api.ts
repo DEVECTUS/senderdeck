@@ -1,5 +1,5 @@
 import {metaPublishingCallback} from "./publishing-meta";
-import { youtubeOAuth } from "./youtube";
+import { isYoutubeCallback, youtubeOAuth } from "./youtube";
 import { servePublishingMedia } from "./publishing-media";
 import { linkedInPublishingCallback } from "./publishing-linkedin";
 import { coexistenceSetup, startCoexistence, completeCoexistence, coexistenceStatus, resumeCoexistence } from "./whatsapp-coexistence";
@@ -15,7 +15,8 @@ import { configurePageWebhook, copyWebhookToken } from "./webhook-setup";
 
 export async function handleSocial(request: Request, env: Env, defer: (p: Promise<unknown>) => void): Promise<Response | null> {
   const path = new URL(request.url).pathname;
-  if (!path.startsWith("/api/social") && !path.startsWith("/oauth/social/")) return null;
+  const youtubeCallback = isYoutubeCallback(new URL(request.url));
+  if (!path.startsWith("/api/social") && !path.startsWith("/oauth/social/") && !youtubeCallback) return null;
   try {
     const publishingMedia=await servePublishingMedia(request,env);if(publishingMedia)return publishingMedia;
     if (path === "/api/social/operator/secrets" && request.method === "POST") return Response.json(await saveMetaSecrets(request, env), {headers:{"cache-control":"no-store"}});
@@ -92,7 +93,7 @@ export async function handleSocial(request: Request, env: Env, defer: (p: Promis
     const result = await socialAction(body.action, body.args, env, user);
     return Response.json(result, {headers: {"cache-control": "no-store"}});
   } catch (error) {
-    if (path === "/oauth/social/youtube/callback") return new Response(null, {status:303,headers:{location:"/connect/youtube?connection=failed","cache-control":"no-store","referrer-policy":"no-referrer"}});
+    if (youtubeCallback) return new Response(null, {status:303,headers:{location:"/connect/youtube?connection=failed","cache-control":"no-store","referrer-policy":"no-referrer"}});
     // Only a verified lease collision is retryable. Configuration/authentication
     // failures must never masquerade as successful maintenance or busy work.
     if ((path === "/api/social/maintenance" || path === "/api/social/maintenance/cloud") && error instanceof HttpError && error.status === 409 && error.message === "Hosted maintenance is already running. Refresh readiness shortly.") {
