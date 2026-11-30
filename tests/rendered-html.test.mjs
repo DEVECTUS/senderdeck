@@ -30,7 +30,9 @@ test("renders an authenticated all-brand inbox and read-only YouTube connection"
   assert.match(html,/href="\/connect\/youtube"/);assert.match(html,/YouTube/);assert.doesNotMatch(html,/inbox is empty/);
   const youtube=await worker.fetch(new Request("http://localhost/connect/youtube?brand=synthetic",{headers}),baseEnv,context);
   assert.equal(youtube.status,200);const setup=await youtube.text();
-  assert.match(setup,/Read-only channel access/);assert.match(setup,/YouTube Data API v3/);assert.match(setup,/separately from Gmail/);
+  assert.match(setup,/Published comments and replies · Read-only/);assert.match(setup,/<details><summary>Details<\/summary>/);assert.match(setup,/YouTube Data API v3/);assert.doesNotMatch(setup,/inbox-scope-note|cancelled, expired or failed/);
+  const failure=await worker.fetch(new Request("http://localhost/connect/youtube?brand=synthetic&connection=api_disabled",{headers}),baseEnv,context);
+  assert.match(await failure.text(),/YouTube Data API v3 is disabled/);
 });
 
 test("connection pages initialise query context before rendering", async () => {

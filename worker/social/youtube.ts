@@ -8,6 +8,25 @@ export const youtubeScope = "https://www.googleapis.com/auth/youtube.readonly";
 // Reuse the registered Google web-client callback; purpose-bound state routes
 // YouTube before the mailbox handler without changing Gmail scopes or tokens.
 const callbackPath = "/oauth/google/callback";
+class YouTubeError extends HttpError {
+  constructor(status: number, message: string, readonly reason: string) { super(status, message); }
+}
+type OAuthProgress = { stage: string; brandId?: string };
+export function youtubeFailureResponse(error: unknown, progress: OAuthProgress = {stage: "request_validation"}) {
+  const message = error instanceof HttpError ? error.message : "";
+  const reason = error instanceof YouTubeError ? error.reason
+    : message.includes("browser that started") ? "browser_required"
+    : message.includes("expired or was already used") ? "expired"
+    : message.includes("did not grant") ? "permission_required"
+    : message.includes("did not return a YouTube channel") ? "no_channel"
+    : error instanceof HttpError && error.status === 401 ? "signin_required"
+    : "failed";
+  // Never log OAuth URLs, codes, cookies, provider bodies or credentials.
+  console.warn("YouTube connection failed", {stage: progress.stage, reason, status: error instanceof HttpError ? error.status : 500});
+  const query = new URLSearchParams({connection: reason});
+  if (progress.brandId) query.set("brand", progress.brandId);
+  return new Response(null, {status:303,headers:{location:`/connect/youtube?${query}`,"cache-control":"no-store","referrer-policy":"no-referrer"}});
+}
 export function isYoutubeCallback(url:URL) {
   return url.pathname === "/oauth/social/youtube/callback" || (url.pathname === callbackPath && url.searchParams.get("state")?.startsWith("youtube:") === true);
 }
@@ -29,7 +48,7 @@ async function googleToken(env: Env, params: Record<string, string>) {
   configured(env);
   const response = await fetch("https://oauth2.googleapis.com/token", { method: "POST", redirect: "error", signal: AbortSignal.timeout(20000), headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID!, client_secret: env.GOOGLE_CLIENT_SECRET!, ...params }) });
   const body = await response.json() as { access_token?: string; refresh_token?: string; expires_in?: number; scope?: string; error?: string };
-  if (!response.ok || !body.access_token) throw new HttpError(response.status === 400 || response.status === 401 ? 401 : 502, "YouTube authorisation failed. Reconnect this channel; no mailbox permission was changed.");
+  if (!response.ok || !body.access_token) throw new YouTubeError(response.status === 400 || response.status === 401 ? 401 : 502, "YouTube authorisation failed. Reconnect this channel; no mailbox permission was changed.", body.error === "invalid_client" ? "oauth_configuration" : body.error === "invalid_grant" ? "expired" : "token_failed");
   return body as typeof body & { access_token: string };
 }
 async function api<T>(token: string, resource: "channels" | "commentThreads" | "comments", params: Record<string, string>): Promise<Page<T>> {
@@ -44,7 +63,8 @@ async function api<T>(token: string, resource: "channels" | "commentThreads" | "
       : reason === "accessNotConfigured" ? "Enable YouTube Data API v3 in the Google Cloud project before using this channel."
       : reason === "commentsDisabled" ? "Comments are disabled for this YouTube video."
       : "YouTube denied this read. Check API enablement, granted permissions and channel access.";
-    throw new HttpError(response.status === 401 ? 401 : response.status === 403 ? 403 : 502, message);
+    throw new YouTubeError(response.status === 401 ? 401 : response.status === 403 ? 403 : 502, message,
+      reason === "accessNotConfigured" ? "api_disabled" : reason === "youtubeSignupRequired" ? "no_channel" : response.status === 401 ? "token_failed" : ["quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded"].includes(reason || "") ? "quota" : "channel_access_denied");
   }
   if (!Array.isArray(body.items)) throw new HttpError(502, "YouTube returned an unexpected collection.");
   return body;
@@ -56,6 +76,14 @@ async function channels(token: string) {
   return result.items.filter(c => /^UC[\w-]{22}$/.test(c.id)).map(c => ({ id: c.id, name: c.snippet.title }));
 }
 export async function youtubeOAuth(request: Request, env: Env): Promise<Response | null> {
+  const progress: OAuthProgress = {stage:"request_validation"};
+  try { return await performYoutubeOAuth(request, env, progress); }
+  catch (error) {
+    if (!isYoutubeCallback(new URL(request.url))) throw error;
+    return youtubeFailureResponse(error, progress);
+  }
+}
+async function performYoutubeOAuth(request: Request, env: Env, progress: OAuthProgress): Promise<Response | null> {
   const url = new URL(request.url);
   if (url.pathname !== "/oauth/social/youtube/start" && !isYoutubeCallback(url)) return null;
   if (request.method !== "GET") throw new HttpError(405, "Method not allowed.");
@@ -73,23 +101,30 @@ export async function youtubeOAuth(request: Request, env: Env): Promise<Response
     return oauthBrowserRedirect(authorization.toString(), state);
   }
   const state = url.searchParams.get("state");
+  progress.stage = "browser_validation";
   if (!state || state.length > 200) throw new HttpError(400, "Invalid YouTube OAuth state.");
   await requireOAuthBrowser(request, state);
+  progress.stage = "state_validation";
   const row = await env.DB.prepare("DELETE FROM social_grants WHERE id=? AND user_id=? AND expires_at>? RETURNING brand_id,encrypted")
     .bind(`youtube-oauth:${await sha256Base64Url(state)}`, user, Date.now()).first<{ brand_id: string; encrypted: string }>();
   if (!row) throw new HttpError(409, "This YouTube connection expired or was already used. Start again.");
+  progress.brandId = row.brand_id;
   await brandFor(env, user, row.brand_id, admins);
   const proof = json<{ kind: string; verifier: string; redirect: string }>(await decrypt(row.encrypted, env.TOKEN_ENCRYPTION_KEY));
   if (proof.kind !== "youtube_oauth" || proof.redirect !== origin(env) + url.pathname) throw new HttpError(403, "YouTube connection purpose mismatch.");
   const destination = new URL("/connect/youtube", origin(env)); destination.searchParams.set("brand", row.brand_id);
   if (url.searchParams.has("error") || !url.searchParams.get("code")) destination.searchParams.set("connection", "cancelled");
   else {
+    progress.stage = "token_exchange";
     const token = await googleToken(env, { grant_type: "authorization_code", code: url.searchParams.get("code")!, code_verifier: proof.verifier, redirect_uri: proof.redirect });
     const scopes = token.scope?.split(" ") || [];
+    progress.stage = "scope_validation";
     if (!scopes.includes(youtubeScope)) throw new HttpError(403, "Google did not grant read-only YouTube access. No connection was saved.");
+    progress.stage = "channel_discovery";
     const owned = await channels(token.access_token);
     if (!owned.length) throw new HttpError(409, "Google did not return a YouTube channel for this identity. Select the account or Brand Account that owns the channel.");
     const grantId = id();
+    progress.stage = "grant_storage";
     const grant: Grant = { kind: "youtube", accessToken: token.access_token, refreshToken: token.refresh_token, expiresAt: Date.now() + (token.expires_in || 3600) * 1000, scopes, channels: owned };
     await env.DB.prepare("INSERT INTO social_grants (id,brand_id,user_id,encrypted,expires_at) VALUES (?,?,?,?,?)").bind(grantId, row.brand_id, user, await encrypt(JSON.stringify(grant), env.TOKEN_ENCRYPTION_KEY), Date.now() + 600000).run();
     destination.searchParams.set("grant", grantId);

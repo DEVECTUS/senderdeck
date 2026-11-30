@@ -40,3 +40,10 @@ Ready brands now publish results while slower brand discovery continues. A share
 Account filter options include platform, account/handle and brand. Account checks are collapsed by default and use compact rows with platform/account, short status and actions. Diagnostic coverage and error text sits behind Details; numeric pause flags never render as stray zeroes. Thread coverage details are also collapsed.
 
 The YouTube redirect mismatch is corrected by reusing the existing registered Google callback with purpose-prefixed, browser/owner-bound one-use state and PKCE. The legacy YouTube callback remains recognised only for an already-issued matching state; newly started connections use the registered callback. No provider-console permissions or credentials were changed.
+
+## YouTube verification follow-up — 30 November 2026
+
+Production logs confirm Google returned a YouTube-scoped authorisation code, followed by a failed callback. The previous callback catch discarded the cause. This update retains the verified brand and reports safe failure categories for browser/state, token exchange, scope, API enablement, channel discovery and storage. Logs contain only stage, category and HTTP status; OAuth codes, cookies, provider bodies and tokens are excluded. The connection screen now keeps coverage/setup details collapsed.
+
+Automated checks establish error routing and credential isolation only. A successful live YouTube account connection and comment read remain unverified: the computer-use service returns service_info timeout, preventing the signed-in consent flow. Do not describe the YouTube integration as working until that live workflow succeeds. Rollback uses saved Site version 91; no schema or runtime secret changes.
+

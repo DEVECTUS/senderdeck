@@ -1,5 +1,5 @@
 import {metaPublishingCallback} from "./publishing-meta";
-import { isYoutubeCallback, youtubeOAuth } from "./youtube";
+import { isYoutubeCallback, youtubeOAuth, youtubeFailureResponse } from "./youtube";
 import { servePublishingMedia } from "./publishing-media";
 import { linkedInPublishingCallback } from "./publishing-linkedin";
 import { coexistenceSetup, startCoexistence, completeCoexistence, coexistenceStatus, resumeCoexistence } from "./whatsapp-coexistence";
@@ -93,7 +93,7 @@ export async function handleSocial(request: Request, env: Env, defer: (p: Promis
     const result = await socialAction(body.action, body.args, env, user);
     return Response.json(result, {headers: {"cache-control": "no-store"}});
   } catch (error) {
-    if (youtubeCallback) return new Response(null, {status:303,headers:{location:"/connect/youtube?connection=failed","cache-control":"no-store","referrer-policy":"no-referrer"}});
+    if (youtubeCallback) return youtubeFailureResponse(error);
     // Only a verified lease collision is retryable. Configuration/authentication
     // failures must never masquerade as successful maintenance or busy work.
     if ((path === "/api/social/maintenance" || path === "/api/social/maintenance/cloud") && error instanceof HttpError && error.status === 409 && error.message === "Hosted maintenance is already running. Refresh readiness shortly.") {

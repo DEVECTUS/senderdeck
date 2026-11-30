@@ -18,16 +18,17 @@ async function fixture(t:TestContext){
   const created=await socialAction("social_customer_create",{name:"Customer"},env,"alice") as {customerId:string};
   const brand=await socialAction("social_brand_create",{customerId:created.customerId,name:"Brand"},env,"alice") as {brandId:string};
   const request=(path:string,cookie="",user="alice")=>new Request(`https://senderdeck.test${path}`,{headers:{"x-dev-user-email":user,cookie}});
-  const state={wrongOwner:false,refreshes:0,scope:youtubeScope,calls:[] as URL[]};
+  const state={wrongOwner:false,refreshes:0,scope:youtubeScope,channelError:"",noChannel:false,tokenError:"",calls:[] as URL[]};
   t.mock.method(globalThis,"fetch",async(input:RequestInfo|URL,init?:RequestInit)=>{
     const url=new URL(String(input));state.calls.push(url);
     if(url.origin==="https://oauth2.googleapis.com"){
       assert.equal(url.pathname,"/token");const params=new URLSearchParams(String(init?.body));assert.equal(params.get("client_id"),"google-app");
       if(params.get("grant_type")==="refresh_token")state.refreshes++;
+      if(state.tokenError)return Response.json({error:state.tokenError},{status:400});
       return Response.json({access_token:"youtube-token",refresh_token:"youtube-refresh",expires_in:3600,scope:state.scope});
     }
     assert.equal(url.origin,"https://www.googleapis.com");assert.equal(init?.method,undefined);assert.equal(new Headers(init?.headers).get("authorization"),"Bearer youtube-token");
-    if(url.pathname.endsWith("/channels"))return Response.json({items:[{id:channelId,snippet:{title:"Synthetic channel"}}]});
+    if(url.pathname.endsWith("/channels"))return state.channelError?Response.json({error:{errors:[{reason:state.channelError}]}},{status:403}):Response.json({items:state.noChannel?[]:[{id:channelId,snippet:{title:"Synthetic channel"}}]});
     const top={id:"comment-1",snippet:{channelId:state.wrongOwner?otherChannel:channelId,videoId:"abcdefghijk",authorChannelId:{value:"visitor"},authorDisplayName:"Viewer",textOriginal:"A question",publishedAt:"2026-11-29T01:00:00Z"}};
     if(url.pathname.endsWith("/commentThreads"))return Response.json({items:[{id:"thread-1",snippet:{channelId:state.wrongOwner?otherChannel:channelId,videoId:"abcdefghijk",totalReplyCount:1,topLevelComment:top}}],...(url.searchParams.has("allThreadsRelatedToChannelId")&&!url.searchParams.has("pageToken")?{nextPageToken:"next-page"}:{})});
     if(url.pathname.endsWith("/comments"))return Response.json({items:[{id:"reply-1",snippet:{parentId:"comment-1",authorDisplayName:"Channel",textOriginal:"A reply",publishedAt:"2026-11-29T02:00:00Z"}}]});
@@ -45,11 +46,11 @@ async function fixture(t:TestContext){
 test("YouTube consent is read-only, browser/owner bound, uses PKCE and one-use state",async t=>{
   const f=await fixture(t),flow=await f.consent();
   assert.equal(flow.authorization.searchParams.get("scope"),youtubeScope);assert.equal(flow.authorization.searchParams.get("include_granted_scopes"),"false");assert.equal(flow.authorization.searchParams.get("code_challenge_method"),"S256");
-  await assert.rejects(youtubeOAuth(f.request(flow.path),f.env),/browser/);
-  await assert.rejects(youtubeOAuth(f.request(flow.path,flow.cookie,"bob"),f.env),/expired|already used/);
+  assert.match((await youtubeOAuth(f.request(flow.path),f.env))!.headers.get("location")!,/connection=browser_required/);
+  assert.match((await youtubeOAuth(f.request(flow.path,flow.cookie,"bob"),f.env))!.headers.get("location")!,/connection=expired/);
   const response=await youtubeOAuth(f.request(flow.path,flow.cookie),f.env);assert.equal(response!.status,303);
   assert.ok(!response!.headers.get("location")!.includes("youtube-token"));
-  await assert.rejects(youtubeOAuth(f.request(flow.path,flow.cookie),f.env),/expired|already used/);
+  assert.match((await youtubeOAuth(f.request(flow.path,flow.cookie),f.env))!.headers.get("location")!,/connection=expired/);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM email_accounts").get()!.n,0);
 });
 test("YouTube channel selection verifies identity and never exposes credentials or transfers another brand",async t=>{
@@ -83,9 +84,27 @@ test("expired YouTube tokens refresh only this channel and insufficient consent 
   const f=await fixture(t),accountId=await f.connect();
   f.sql.prepare("UPDATE social_accounts SET expires_at=1 WHERE id=?").run(accountId);
   await socialAction("social_inbox",{brandId:f.brandId,accountId,kind:"comment"},f.env,"alice");assert.equal(f.state.refreshes,1);
-  const flow=await f.consent();f.state.scope="openid email";await assert.rejects(youtubeOAuth(f.request(flow.path,flow.cookie),f.env),/did not grant/);
+  const flow=await f.consent();f.state.scope="openid email";assert.match((await youtubeOAuth(f.request(flow.path,flow.cookie),f.env))!.headers.get("location")!,/connection=permission_required/);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM social_accounts").get()!.n,1);
   const response=await handleSocial(new Request("https://senderdeck.test/api/social",{method:"POST",headers:{origin:"https://other.test","content-type":"application/json","x-dev-user-email":"alice"},body:JSON.stringify({action:"social_youtube_select",args:{brandId:f.brandId}})}),f.env,()=>{});assert.equal(response!.status,403);
+});
+
+test("callback failures identify the blocked step, retain the brand and never expose OAuth secrets",async t=>{
+  const f=await fixture(t),logs:unknown[][]=[];
+  t.mock.method(console,"warn",(...args:unknown[])=>logs.push(args));
+  for(const [field,value,reason] of [["channelError","accessNotConfigured","api_disabled"],["channelError","youtubeSignupRequired","no_channel"],["channelError","forbidden","channel_access_denied"],["channelError","quotaExceeded","quota"],["tokenError","invalid_client","oauth_configuration"],["tokenError","invalid_grant","expired"],["noChannel",true,"no_channel"]] as const){
+    f.state.channelError="";f.state.tokenError="";f.state.noChannel=false;
+    f.state[field]=value as never;
+    const flow=await f.consent();
+    const response=await handleSocial(f.request(flow.path,flow.cookie),f.env,()=>{});
+    const destination=new URL(response!.headers.get("location")!,"https://senderdeck.test");
+    assert.equal(destination.searchParams.get("connection"),reason);
+    assert.equal(destination.searchParams.get("brand"),f.brandId);
+    assert.equal(f.sql.prepare("SELECT count(*) n FROM social_accounts").get()!.n,0);
+  }
+  assert.match(JSON.stringify(logs),/channel_discovery/);
+  assert.match(JSON.stringify(logs),/token_exchange/);
+  assert.doesNotMatch(JSON.stringify(logs),/synthetic-code|youtube-token|youtube-refresh|synthetic-secret|code_verifier/);
 });
 
 
