@@ -1,4 +1,5 @@
 import {metaPublishingCallback} from "./publishing-meta";
+import { youtubeOAuth } from "./youtube";
 import { servePublishingMedia } from "./publishing-media";
 import { linkedInPublishingCallback } from "./publishing-linkedin";
 import { coexistenceSetup, startCoexistence, completeCoexistence, coexistenceStatus, resumeCoexistence } from "./whatsapp-coexistence";
@@ -38,6 +39,7 @@ export async function handleSocial(request: Request, env: Env, defer: (p: Promis
       return Response.json(await checkOperatorApp(env, await requireUserId(request, env)), {headers:{"cache-control":"no-store"}});
     }
     env = await resolveMetaSecrets(env);
+    const youtube = await youtubeOAuth(request, env); if (youtube) return youtube;
     if (path === "/api/social/status" && request.method === "GET") return Response.json(platformStatus(env), {headers: {"cache-control": "no-store"}});
     if (path === "/api/social/setup" && request.method === "GET") {
       const user = await requireUserId(request, env);
@@ -90,6 +92,7 @@ export async function handleSocial(request: Request, env: Env, defer: (p: Promis
     const result = await socialAction(body.action, body.args, env, user);
     return Response.json(result, {headers: {"cache-control": "no-store"}});
   } catch (error) {
+    if (path === "/oauth/social/youtube/callback") return new Response(null, {status:303,headers:{location:"/connect/youtube?connection=failed","cache-control":"no-store","referrer-policy":"no-referrer"}});
     // Only a verified lease collision is retryable. Configuration/authentication
     // failures must never masquerade as successful maintenance or busy work.
     if ((path === "/api/social/maintenance" || path === "/api/social/maintenance/cloud") && error instanceof HttpError && error.status === 409 && error.message === "Hosted maintenance is already running. Refresh readiness shortly.") {

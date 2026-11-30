@@ -1,4 +1,5 @@
 import { activeWhatsAppTestScope, whatsAppTestAccountAllowed, productionSocialSendingEnabled } from "./whatsapp-test-sending";
+import { validateYoutube, youtubeHistory, youtubeScope } from "./youtube";
 import { validateWhatsApp, whatsappHistory, sendWhatsApp } from "./whatsapp";
 import { HttpError } from "../auth";
 import { decrypt, encrypt } from "../crypto";
@@ -170,6 +171,7 @@ export function capabilities(env: Env, account: SocialAccount) {
   const validationFreshUntil = account.validated_at && account.validated_at <= checkedAt ? account.validated_at + 3600000 : null;
   const live = validationState === "current" && account.status === "connected";
   const has = (...required: string[]) => required.every(s => scopes.includes(s));
+  if (account.provider === "youtube") return { messages: "unavailable", comments: live && !!v.reads?.comments && has(youtubeScope) ? "available" : "unavailable", mentions: "unavailable", messageBlockers: ["YouTube direct messages are not supported by this integration."], sendMessages: false, replyComments: false, webhook: false, generalCustomerAccess: false, lastValidatedAt: account.validated_at, needsValidation: !live, validationState, validationFreshUntil, pageMessaging: undefined };
   if (account.provider === "whatsapp") {
     const messages = live && !!v.reads?.messages && has("whatsapp_business_messaging", "whatsapp_business_management");
     const testOnly = !productionSocialSendingEnabled(env) && whatsAppTestAccountAllowed(env, account);
@@ -191,6 +193,7 @@ export function capabilities(env: Env, account: SocialAccount) {
     needsValidation: !live, validationState, validationFreshUntil, pageMessaging: account.provider === "linkedin" ? "unavailable_requires_partner_access" : undefined };
 }
 export async function validateConnection(env: Env, account: SocialAccount) {
+  if (account.provider === "youtube") return validateYoutube(env, account);
   if (account.provider === "whatsapp") return validateWhatsApp(env, account);
   if (!account.token || !["facebook", "instagram"].includes(account.provider)) throw new HttpError(409, "This provider is pending authorisation.");
   const token = await decrypt(account.token, env.TOKEN_ENCRYPTION_KEY);
@@ -272,6 +275,9 @@ export async function validateConnection(env: Env, account: SocialAccount) {
   return { token, details: { ...details, permissions: [...new Set([...details.permissions.filter(scope => granting.permissions.includes(scope)), ...advertisingScopes])] }, validation: { ...previous, historyProbeVersion:2, historyProbeScope:"one_returned_root_not_complete_native_history", taskDiscovery: { source: selected.discoverySource || "accounts", state: tasks.length ? "returned" : "unverified", reason: tasks.length ? "provider_returned_page_tasks" : "provider_did_not_return_page_tasks" }, tasks, reads, probes, errors, webhook }, status: reads.messages||reads.comments ? "connected" : "limited" };
 }
 export async function inbox(env: Env, account: SocialAccount, kind: "message" | "comment", options: ReadOptions = {}) {
+  if (account.provider === "youtube") {
+    throw new HttpError(409, "Use the YouTube comment reader for this account.");
+  }
   const caps = capabilities(env, account);
   if ((kind === "message" ? caps.messages : caps.comments) !== "available") throw new HttpError(409, "This account capability is unavailable or needs live validation.");
   const token = await decrypt(kind === "comment" && account.provider === "instagram" ? account.user_token! : account.token!, env.TOKEN_ENCRYPTION_KEY);
@@ -361,6 +367,7 @@ async function commentContext(token:string,rootId:string,provider:string,budget?
   return {root,owned:provider==="facebook"?root.can_comment===true:true};
 }
 export async function readHistory(env: Env, account: SocialAccount, thread: Thread, options: ReadOptions = {}): Promise<History> {
+  if (account.provider === "youtube") return youtubeHistory(env, account, thread, options.cursor);
   if (account.provider === "whatsapp") { if (options.cursor) throw new HttpError(400, "WhatsApp history cursors are unsupported."); return whatsappHistory(env, account, thread); }
   const token = await decrypt(account.token!, env.TOKEN_ENCRYPTION_KEY);
   const items: HistoryItem[] = []; const gaps: string[] = []; let pages = 0; let target = thread.target; let owned = true;
@@ -433,6 +440,7 @@ export async function readHistory(env: Env, account: SocialAccount, thread: Thre
     ...(thread.kind !== "message" ? { nextCursor, ownership, replyAuthority, ownedMeaning: "Legacy reply-authority gate, not proof of post authorship. See ownership and replyAuthority; account/global send gates still apply." } : {}), coverage: { complete: gaps.length === 0, pages, gaps: [...new Set(gaps)], sourceUrl: thread.source_url } };
 }
 export async function sendReply(env: Env, account: SocialAccount, thread: Thread, text: string) {
+  if (account.provider === "youtube") throw new HttpError(409, "YouTube access is read-only. Reply in YouTube Studio.");
   if (account.provider === "whatsapp") return sendWhatsApp(env, account, thread, text);
   const token = await decrypt(account.token!, env.TOKEN_ENCRYPTION_KEY);
   if (thread.kind === "message") return graph(token, `${account.parent_id || account.asset_id}/messages`, { recipient: JSON.stringify({ id: thread.target }), messaging_type: "RESPONSE", message: JSON.stringify({ text }) }, "POST");

@@ -1,7 +1,7 @@
 import ProviderIcon from "./ProviderIcon";
 import type { EmailConnection, OverviewWorkspace, SocialConnection } from "./account-overview-data";
 
-export const channelNames: Record<string, string> = { google: "Google", microsoft: "Microsoft", facebook: "Facebook", instagram: "Instagram", whatsapp: "WhatsApp", linkedin: "LinkedIn" };
+export const channelNames: Record<string, string> = { google: "Google", microsoft: "Microsoft", facebook: "Facebook", instagram: "Instagram", youtube: "YouTube", whatsapp: "WhatsApp", linkedin: "LinkedIn" };
 
 export function connectionStatus(account: { status: string; provider: string; paused?: number; expires_at?: number | null; capabilities: { messages?: string; comments?: string; needsValidation?: boolean; lastValidatedAt?: number | null; validationState?: string; messageBlockers?: string[] } }) {
   if (["revoked", "expired", "pending_authorization"].includes(account.status) || account.capabilities.validationState === "token_expired" || !!account.expires_at && account.expires_at <= Date.now()) return { label: "Reconnect", tone: "error" };
@@ -9,7 +9,7 @@ export function connectionStatus(account: { status: string; provider: string; pa
   if (account.status === "limited") return { label: "Limited access", tone: "warning" };
   if (account.status !== "connected") return { label: account.status === "disconnected" ? "Disconnected" : "Needs check", tone: "warning" };
   if (account.capabilities.needsValidation === true) return { label: "Needs validation", tone: "warning" };
-  const required = account.provider === "whatsapp" ? [account.capabilities.messages] : [account.capabilities.messages, account.capabilities.comments];
+  const required = account.provider === "whatsapp" ? [account.capabilities.messages] : account.provider === "youtube" ? [account.capabilities.comments] : [account.capabilities.messages, account.capabilities.comments];
   if (required.every(value => value === "available")) return { label: "Connected", tone: "ok" };
   if (required.every(value => value === "unavailable")) return { label: "Access unavailable", tone: "error" };
   return { label: required.some(value => value === "available") ? "Limited access" : "Needs check", tone: "warning" };

@@ -1,4 +1,5 @@
 import { publishingAction } from "./publishing";
+import { youtubeAssets, youtubeSelect, youtubeToken, youtubeInbox } from "./youtube";
 import { whatsAppTestReplyAllowed } from "./whatsapp-test-sending";
 import { historyGap } from "./whatsapp";
 import { HttpError } from "../auth";
@@ -38,6 +39,10 @@ export async function refreshAccount(env: Env, account: SocialAccount) {
 }
 async function usable(env: Env, account: SocialAccount, kind: string) {
   assertSocialAccountActive(account);
+  if (account.provider === "youtube") {
+    if (kind !== "comment") throw new HttpError(409, "YouTube supports video comments and replies here, not direct messages.");
+    await youtubeToken(env, account);
+  }
   if (account.provider === "email") throw new HttpError(409, "Use the existing email tools with the linked mailbox ID and its owner. Social grants never delegate mailbox access.");
   if (account.provider === "linkedin") throw new HttpError(409, "LinkedIn is pending programme and data-use authorisation. No inbox was checked.");
   if (!account.validated_at || now() - account.validated_at > 3600000 || json<{historyProbeVersion?:number}>(account.validation).historyProbeVersion!==2) await refreshAccount(env, account);
@@ -166,6 +171,8 @@ export async function socialAction(name: string, a: Args, env: Env, user: string
     return { brandId, profile, revision: 1 };
   }
   const brandId = arg(a, "brandId");
+  if (name === "social_youtube_assets") return youtubeAssets(env, user, brandId, arg(a,"grantId"));
+  if (name === "social_youtube_select") return youtubeSelect(env, user, brandId, arg(a,"grantId"), arg(a,"channelId"));
   if (name === "social_brand_update") {
     const brand = await brandFor(env, user, brandId, admins); const profile = validateProfile(a.profile);
     if (a.revision !== brand.revision) throw new HttpError(409, "Brand profile changed. Reload before saving.");
@@ -227,6 +234,7 @@ export async function socialAction(name: string, a: Args, env: Env, user: string
     await audit(env, brandId, user, a.paused ? "account_paused" : "account_resumed", accountId);
     return { accountId, paused: a.paused, providerConnectionRetained: true };
   }
+  if (account.provider === "youtube" && !["social_account_validate", "social_account_disconnect", "social_inbox", "social_thread_read", "social_enquiry_list", "social_enquiry_update"].includes(name)) throw new HttpError(409, "YouTube access is read-only. Open YouTube Studio to reply or moderate.");
   if (name === "social_webhook_subscribe") {
     if (a.confirmed !== true) throw new HttpError(400, "Confirm installing the read-event subscription for this exact Page.");
     return account.provider === "whatsapp" ? (await import("./whatsapp-coexistence")).subscribeWhatsApp(env,account,user) : subscribePageAccount(env, account, user);
@@ -267,7 +275,8 @@ export async function socialAction(name: string, a: Args, env: Env, user: string
       const threads = (await env.DB.prepare("SELECT * FROM social_threads WHERE account_id=? AND kind='message' ORDER BY updated_at DESC LIMIT 200").bind(account.id).all<Thread>()).results;
       return { threads, limit: 200, coverage: {complete:false,pages:1,gaps:[historyGap],sourceUrl:null}, source:"signed_webhooks", contentIsUntrusted:true };
     }
-    const result = await inbox(env, account, kind as "message" | "comment", { cursor: a.cursor === undefined ? undefined : arg(a,"cursor",100000), limit: a.limit === undefined ? undefined : a.limit as number, source });
+    const options: Parameters<typeof inbox>[3] = { cursor: a.cursor === undefined ? undefined : arg(a,"cursor",100000), limit: a.limit === undefined ? undefined : a.limit as number, source };
+    const result = account.provider === "youtube" ? { ...await youtubeInbox(env, account, options), coverageDiagnostics: undefined } : await inbox(env, account, kind as "message" | "comment", options);
     const threads = [];
     for (const item of result.threads) {
       const stored = await saveThread(env, account, item.providerId, kind, item.sourceUrl);

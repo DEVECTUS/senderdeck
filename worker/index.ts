@@ -118,7 +118,7 @@ const worker = {
       headers.set("content-security-policy", "frame-ancestors 'none'");
       return new Response(rendered.body, {status:rendered.status, headers});
     }
-    if (["/", "/accounts", "/settings", "/conversations"].includes(url.pathname)) {
+    if (["/", "/accounts", "/settings", "/conversations", "/inbox", "/connect/youtube"].includes(url.pathname)) {
       const headers = new Headers(rendered.headers);
       headers.set("cache-control", "private, no-store");
       return new Response(rendered.body, { status: rendered.status, headers });

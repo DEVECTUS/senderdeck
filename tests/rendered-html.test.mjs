@@ -20,6 +20,19 @@ const context = {
   passThroughOnException() {},
 };
 
+test("renders an authenticated all-brand inbox and read-only YouTube connection", async () => {
+  const worker=await loadWorker();
+  const headers={accept:"text/html","oai-authenticated-user-email":"owner@example.com"};
+  const inbox=await worker.fetch(new Request("http://localhost/inbox",{headers}),baseEnv,context);
+  assert.equal(inbox.status,200);assert.equal(inbox.headers.get("cache-control"),"private, no-store");
+  const html=await inbox.text();
+  for(const label of ["Social inbox","All brands","All accounts","All channels","Messages &amp; comments","Search loaded text","Checking connected accounts","Account checks"])assert.ok(html.includes(label),label);
+  assert.match(html,/href="\/connect\/youtube"/);assert.match(html,/YouTube/);assert.doesNotMatch(html,/inbox is empty/);
+  const youtube=await worker.fetch(new Request("http://localhost/connect/youtube?brand=synthetic",{headers}),baseEnv,context);
+  assert.equal(youtube.status,200);const setup=await youtube.text();
+  assert.match(setup,/Read-only channel access/);assert.match(setup,/YouTube Data API v3/);assert.match(setup,/separately from Gmail/);
+});
+
 test("connection pages initialise query context before rendering", async () => {
   const worker = await loadWorker();
   const headers = {accept:"text/html","oai-authenticated-user-email":"owner@example.com"};
@@ -315,8 +328,8 @@ test("exposes a healthy stateless MCP contract", async () => {
   );
   const listed = await list.json();
   const names = listed.result.tools.map((tool) => tool.name);
-  assert.equal(names.length, 67);
-  assert.equal(names.filter(name => name.startsWith("social_")).length, 52);
+  assert.equal(names.length, 69);
+  assert.equal(names.filter(name => name.startsWith("social_")).length, 54);
   assert.ok(names.includes("account_pause"));
   assert.ok(names.includes("social_account_pause"));
   assert.ok(names.includes("social_comment_inspect"));

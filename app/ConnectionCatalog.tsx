@@ -7,6 +7,7 @@ const channels = [
   { name: "Microsoft", provider: "microsoft", group: "Email", method: "Microsoft account", description: "Connect Outlook or Microsoft 365. Each mailbox stays a separate sender identity.", href: "/oauth/microsoft/start?label=Microsoft%20account" },
   { name: "Facebook", provider: "facebook", group: "Social", method: "Sign in with Meta", description: "Choose a brand, authorise Meta, then select the Pages you manage. Available access is checked for each account.", href: "/connect/meta?provider=facebook" },
   { name: "Instagram", provider: "instagram", group: "Social", method: "Sign in with Meta", description: "Choose a brand and authorise Meta, then select a professional Instagram account linked to your Page.", href: "/connect/meta?provider=instagram" },
+  { name: "YouTube", provider: "youtube", group: "Social", method: "Read-only Google connection", description: "Connect a channel to read published video comments and replies. Separate YouTube consent is required; Gmail access is unchanged.", href: "/connect/youtube" },
   { name: "WhatsApp", provider: "whatsapp", group: "Social", method: "WhatsApp Business", description: "Choose a brand, then connect an existing Business app or Cloud API number. Meta checks eligibility during setup.", href: "/connect/meta?provider=whatsapp" },
   { name: "LinkedIn", provider: "linkedin", group: "Social", method: "Provider approval required", description: "Direct publishing requires LinkedIn programme approval and an authorised company connection. Review the current requirements before connecting.", href: "/social-setup#linkedin" },
 ];
@@ -21,7 +22,7 @@ export default function ConnectionCatalog({ counts, loading = false, brandId, br
       {!brandOnly && <div className="connection-segments" role="group" aria-label="Connection category">{["All", "Email", "Social"].map(category => <button type="button" key={category} aria-pressed={group === category} onClick={() => setGroup(category)}>{category}</button>)}</div>}
     </div>
     <div className="connection-provider-grid">{filtered.map(channel => {
-      const href = brandId && ["facebook", "instagram", "whatsapp"].includes(channel.provider) ? `${channel.href}&brand=${encodeURIComponent(brandId)}` : channel.href;
+      const href = brandId && ["facebook", "instagram", "whatsapp", "youtube"].includes(channel.provider) ? `${channel.href}${channel.href.includes("?")?"&":"?"}brand=${encodeURIComponent(brandId)}` : channel.href;
       const count = counts[channel.provider];
       return <article className="connection-provider" key={channel.provider}>
         <div className="connection-provider-line"><span className="connection-provider-logo"><ProviderIcon provider={channel.provider} size={24}/></span><div className="connection-provider-name"><h3>{channel.name}</h3><p>{channel.method}{channel.provider !== "linkedin" && <span> · {loading ? "Loading…" : count === undefined ? "Status unavailable" : `${count} connected`}</span>}</p></div><a className="connection-connect" href={href} aria-label={`${channel.provider === "linkedin" ? "View requirements for" : "Connect"} ${channel.name}`}>{channel.provider === "linkedin" ? "Requirements" : count ? "Add account" : "Connect"}</a></div>

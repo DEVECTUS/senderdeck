@@ -136,7 +136,7 @@ export async function maintenance(env: Env) {
     env.DB.prepare("UPDATE social_queue SET encrypted='',state=CASE WHEN state='done' THEN 'done' ELSE 'expired' END WHERE expires_at<?").bind(at),
     env.DB.prepare("DELETE FROM social_queue WHERE expires_at<?").bind(at - 30 * 86400000),
   ]);
-  const accounts = (await env.DB.prepare("SELECT * FROM social_accounts WHERE provider IN ('facebook','instagram','whatsapp') AND status!='revoked'").all<SocialAccount>()).results;
+  const accounts = (await env.DB.prepare("SELECT * FROM social_accounts WHERE provider IN ('facebook','instagram','whatsapp','youtube') AND status!='revoked'").all<SocialAccount>()).results;
   let reconciled = 0;
   for (const account of accounts) {
     const settings = json<{ enabled?: boolean; intervalMinutes?: number }>(account.monitoring);
@@ -150,7 +150,7 @@ export async function maintenance(env: Env) {
       env.DB.prepare("DELETE FROM social_activity WHERE brand_id=? AND created_at<?").bind(account.brand_id, cutoff),
       env.DB.prepare("DELETE FROM social_identity_links WHERE brand_id=? AND created_at<?").bind(account.brand_id, cutoff),
     ]);
-    if (account.paused || !settings.enabled || env.SOCIAL_SCHEDULER_ENABLED !== "true" || at - (account.last_reconciled_at || 0) < Math.max(10, settings.intervalMinutes || 10) * 60000) continue;
+    if (account.provider === "youtube" || account.paused || !settings.enabled || env.SOCIAL_SCHEDULER_ENABLED !== "true" || at - (account.last_reconciled_at || 0) < Math.max(10, settings.intervalMinutes || 10) * 60000) continue;
     try { await reconcileAccount(env, account); reconciled++; }
     catch { await notice(env, account.id, "scheduled_reconciliation_failed", "schedule:failed"); }
   }
