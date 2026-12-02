@@ -1,3 +1,4 @@
+import { tiktokOAuth } from "./tiktok";
 import {metaPublishingCallback} from "./publishing-meta";
 import { isYoutubeCallback, youtubeOAuth, youtubeFailureResponse } from "./youtube";
 import { servePublishingMedia } from "./publishing-media";
@@ -39,6 +40,8 @@ export async function handleSocial(request: Request, env: Env, defer: (p: Promis
       if (request.headers.get("origin") !== new URL(request.url).origin) throw new HttpError(403, "Same-origin request required.");
       return Response.json(await checkOperatorApp(env, await requireUserId(request, env)), {headers:{"cache-control":"no-store"}});
     }
+    const tik = await tiktokOAuth(request,env);
+    if (tik) return tik;
     env = await resolveMetaSecrets(env);
     const youtube = await youtubeOAuth(request, env); if (youtube) return youtube;
     if (path === "/api/social/status" && request.method === "GET") return Response.json(platformStatus(env), {headers: {"cache-control": "no-store"}});

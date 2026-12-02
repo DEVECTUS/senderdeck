@@ -4,7 +4,7 @@ export type InboxThread = { id: string; provider_id: string; kind: string; statu
 export type InboxPage = { threads: Omit<InboxThread,"account">[]; nextCursor?: string | null; coverage: { complete: boolean; pages: number; gaps: string[] }; ordering?: string };
 export type History = { items: { id: string; text: string; from: string; senderName?: string; at: number | null; attachments: boolean; role?: string; parentId?: string }[]; nextCursor?: string | null; coverage: { complete: boolean; gaps: string[]; sourceUrl?: string | null } };
 export type Feed = { key: string; account: InboxAccount; kind: "message" | "comment"; page?: InboxPage; error?: string; loading?: boolean; blocked?: boolean };
-export const supportedChannels = ["facebook", "instagram", "youtube"];
+export const supportedChannels = ["facebook", "instagram", "youtube", "tiktok"];
 export async function socialRequest<T>(action: string, args: Record<string,unknown>, signal: AbortSignal, request: typeof fetch = fetch): Promise<T> {
   const timeout = AbortSignal.timeout(45000);
   let response: Response;
@@ -33,13 +33,13 @@ export async function discoverInbox(signal: AbortSignal, request: typeof fetch =
   }
   return {brands:workspace.brands,accounts:accounts.sort((a,b)=>a.name.localeCompare(b.name)),errors};
 }
-const platformNames:Record<string,string>={facebook:"Facebook",instagram:"Instagram",youtube:"YouTube"};
+const platformNames:Record<string,string>={facebook:"Facebook",instagram:"Instagram",youtube:"YouTube",tiktok:"TikTok"};
 export function accountLabel(account:InboxAccount) {
   const name=account.provider==="instagram"&&!account.name.startsWith("@")?`@${account.name}`:account.name;
   return `${platformNames[account.provider] || account.provider} · ${name} · ${account.brand.name}`;
 }
 export function feedsFor(accounts: InboxAccount[]): Feed[] {
-  return accounts.flatMap(account => (account.provider === "youtube" ? ["comment"] as const : ["message","comment"] as const).map(kind=>{
+  return accounts.flatMap(account => (["youtube","tiktok"].includes(account.provider) ? ["comment"] as const : ["message","comment"] as const).map(kind=>{
     const blocked=["revoked","expired","pending_authorization","validation_failed","disconnected"].includes(account.status);
     const unavailable=account.capabilities?.validationState==="current" && account.capabilities[kind==="message"?"messages":"comments"]==="unavailable";
     const error=account.paused?"Connection paused. Resume it in Connections to check this account."

@@ -1,4 +1,5 @@
 import { publishingAction } from "./publishing";
+import { tiktokInbox } from "./tiktok";
 import { youtubeAssets, youtubeSelect, youtubeToken, youtubeInbox } from "./youtube";
 import { whatsAppTestReplyAllowed } from "./whatsapp-test-sending";
 import { historyGap } from "./whatsapp";
@@ -49,6 +50,10 @@ async function refreshAccountWork(env: Env, account: SocialAccount) {
 }
 async function usable(env: Env, account: SocialAccount, kind: string) {
   assertSocialAccountActive(account);
+  if (account.provider === "tiktok") {
+    if (kind !== "comment") throw new HttpError(409,"TikTok messages are unavailable.");
+    return;
+  }
   if (account.provider === "youtube") {
     if (kind !== "comment") throw new HttpError(409, "YouTube supports video comments and replies here, not direct messages.");
     await youtubeToken(env, account);
@@ -141,7 +146,7 @@ export async function socialAction(name: string, a: Args, env: Env, user: string
   if (name === "social_workspace_list") {
     const customers = (await env.DB.prepare("SELECT c.*, m.role FROM social_customers c JOIN social_members m ON m.customer_id=c.id WHERE m.user_id=? ORDER BY c.name").bind(user).all()).results;
     const brands = (await env.DB.prepare("SELECT b.*, m.role FROM social_brands b JOIN social_members m ON m.customer_id=b.customer_id WHERE m.user_id=? ORDER BY b.name").bind(user).all<Brand>()).results;
-    return { customers, brands: brands.map(b => ({ ...b, profile: profileOf(b.profile) })), platform: platformStatus(env) };
+    return { tiktokConfigured: Boolean(env.TIKTOK_APP_ID && env.TIKTOK_APP_SECRET && env.TIKTOK_ACCOUNT_AUTH_URL), customers, brands: brands.map(b => ({ ...b, profile: profileOf(b.profile) })), platform: platformStatus(env) };
   }
   if (name === "social_customer_create") {
     const customerId = id();
@@ -244,6 +249,7 @@ export async function socialAction(name: string, a: Args, env: Env, user: string
     await audit(env, brandId, user, a.paused ? "account_paused" : "account_resumed", accountId);
     return { accountId, paused: a.paused, providerConnectionRetained: true };
   }
+  if (account.provider === "tiktok" && !["social_account_validate","social_account_disconnect","social_inbox","social_thread_read","social_enquiry_list","social_enquiry_update"].includes(name)) throw new HttpError(409,"TikTok supports comment reads here.");
   if (account.provider === "youtube" && !["social_account_validate", "social_account_disconnect", "social_inbox", "social_thread_read", "social_enquiry_list", "social_enquiry_update"].includes(name)) throw new HttpError(409, "YouTube access is read-only. Open YouTube Studio to reply or moderate.");
   if (name === "social_webhook_subscribe") {
     if (a.confirmed !== true) throw new HttpError(400, "Confirm installing the read-event subscription for this exact Page.");
@@ -286,7 +292,7 @@ export async function socialAction(name: string, a: Args, env: Env, user: string
       return { threads, limit: 200, coverage: {complete:false,pages:1,gaps:[historyGap],sourceUrl:null}, source:"signed_webhooks", contentIsUntrusted:true };
     }
     const options: Parameters<typeof inbox>[3] = { cursor: a.cursor === undefined ? undefined : arg(a,"cursor",100000), limit: a.limit === undefined ? undefined : a.limit as number, source };
-    const result = account.provider === "youtube" ? { ...await youtubeInbox(env, account, options), coverageDiagnostics: undefined } : await inbox(env, account, kind as "message" | "comment", options);
+    const result = account.provider === "tiktok" ? await tiktokInbox(env,account,options) : account.provider === "youtube" ? { ...await youtubeInbox(env, account, options), coverageDiagnostics: undefined } : await inbox(env, account, kind as "message" | "comment", options);
     const threads = [];
     for (const item of result.threads) {
       const stored = await saveThread(env, account, item.providerId, kind, item.sourceUrl);

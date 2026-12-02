@@ -60,6 +60,9 @@ export interface Env {
   WHATSAPP_COEXISTENCE_CONFIG_ID?: string;
   META_WEBHOOK_VERIFY_TOKEN?: string;
   META_ACCESS_TIER?: string;
+  TIKTOK_APP_ID?: string;
+  TIKTOK_APP_SECRET?: string;
+  TIKTOK_ACCOUNT_AUTH_URL?: string;
   SOCIAL_PUBLIC_ORIGIN?: string;
   SOCIAL_SEND_ENABLED?: string;
   /** Independent, default-off organic publishing gate; never enables replies. */

@@ -47,3 +47,9 @@ Production logs confirm Google returned a YouTube-scoped authorisation code, fol
 
 Automated checks establish error routing and credential isolation only. A successful live YouTube account connection and comment read remain unverified: the computer-use service returns service_info timeout, preventing the signed-in consent flow. Do not describe the YouTube integration as working until that live workflow succeeds. Rollback uses saved Site version 91; no schema or runtime secret changes.
 
+
+## TikTok account setup
+
+In the TikTok for Business developer app, request Accounts API access for owned-account profile, video and comment reads. Register `https://senderdeck.devectus.com.au/oauth/social/tiktok/callback` as the account-holder redirect. In the SenderDeck hosting environment, set `TIKTOK_APP_ID`, `TIKTOK_APP_SECRET` and `TIKTOK_ACCOUNT_AUTH_URL` (the account-holder authorisation URL generated for that app, including its approved permissions). Store the secret in hosting secret settings.
+
+From **Social inbox → Connect TikTok**, a brand owner or admin chooses the brand and authorises the TikTok identity. Confirm the handle and a known comment on an owned video in the inbox. Open that video thread for more comments. A pause stops reads. Reconnect when the access token expires. Posting, replying, profile edits and direct messages are unavailable in this release.
