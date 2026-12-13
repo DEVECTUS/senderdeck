@@ -16,7 +16,7 @@ export default function ConnectionCatalog({ counts, loading = false, brandId, br
   const [query, setQuery] = useState(""), [group, setGroup] = useState("All");
   const available = channels.filter(channel => !brandOnly || channel.group === "Social");
   const filtered = available.filter(channel => (group === "All" || group === channel.group) && `${channel.name} ${channel.method} ${channel.description}`.toLowerCase().includes(query.trim().toLowerCase()));
-  return <section className="connection-catalog" aria-label="Add connection">
+  return <section className="connection-catalog" id="providers" aria-label="Add connection">
     <h2 className="workspace-section-title"><span>Add a connection</span><i aria-hidden="true"/><span className="workspace-section-count">{available.length}</span></h2>
     <div className="connection-catalog-filters">
       <label><span className="sr-only">Filter providers</span><input type="search" placeholder="Filter providers…" value={query} onChange={event => setQuery(event.target.value)}/></label>

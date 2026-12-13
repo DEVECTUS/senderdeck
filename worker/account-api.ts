@@ -1,4 +1,6 @@
-import { disconnectAccount, enableAccountSignIn, listAccounts, setAccountPaused, updateAccountLabel } from "./accounts";
+import { readGoogle, searchGoogle } from "./providers/google";
+import { readMicrosoft, searchMicrosoft } from "./providers/microsoft";
+import { getAccount, assertAccountActive, disconnectAccount, enableAccountSignIn, listAccounts, setAccountPaused, updateAccountLabel } from "./accounts";
 import { errorResponse, HttpError, requireUserId } from "./auth";
 import type { Env } from "./env";
 
@@ -20,6 +22,22 @@ export async function handleAccountApi(
     if (request.method === "POST") {
       if (request.headers.get("content-type")?.split(";")[0] !== "application/json") throw new HttpError(415, "JSON is required.");
       const body = await readJson(request);
+      if (body.action === "mail_list" || body.action === "mail_read") {
+        const account = await getAccount(env, userId, requiredString(body.accountId, "accountId"));
+        assertAccountActive(account);
+        if (body.action === "mail_list") {
+          const query = typeof body.query === "string" ? body.query.trim() : "";
+          const messages = account.provider === "google"
+            ? await searchGoogle(env, account, query || "in:inbox", 10)
+            : await searchMicrosoft(env, account, query, 10);
+          return jsonResponse({messages});
+        }
+        const messageId = requiredString(body.messageId, "messageId");
+        const message = account.provider === "google"
+          ? await readGoogle(env, account, messageId)
+          : await readMicrosoft(env, account, messageId);
+        return jsonResponse({subject:message.subject, from:message.from, text:message.bodyText || message.snippet});
+      }
       if (body.enableSignIn !== true || body.confirmed !== true) throw new HttpError(400, "Explicit sign-in approval is required.");
       await enableAccountSignIn(env, userId, requiredString(body.accountId, "accountId"));
       return jsonResponse({ signInEnabled: true });

@@ -1,12 +1,13 @@
-export type EmailConnection = { id: string; provider: string; email: string; label: string; paused?: boolean; senderIdentities?: { email: string; isPrimary: boolean }[]; senderDiscoveryError?: string };
-export type OverviewBrand = { id: string; name: string; customer_id: string };
+export type EmailConnection = { brand?: OverviewBrand; linkId?: string; id: string; provider: string; email: string; label: string; paused?: boolean; senderIdentities?: { email: string; isPrimary: boolean }[]; senderDiscoveryError?: string };
+export type OverviewBrand = { role?: string; id: string; name: string; customer_id: string };
 export type SocialConnection = { id: string; provider: string; name: string; asset_id: string; status: string; paused?: number; expires_at?: number | null; capabilities: { messages?: string; comments?: string; needsValidation?: boolean; lastValidatedAt?: number | null; validationState?: string; validationFreshUntil?: number | null; messageBlockers?: string[] }; brand: OverviewBrand };
-export type OverviewWorkspace = { customers: { id: string; name: string }[]; brands: OverviewBrand[] };
+export type OverviewWorkspace = { customers: { role?: string; id: string; name: string }[]; brands: OverviewBrand[] };
 
 // Read through the existing authenticated APIs; never infer or widen account scope.
 export async function loadAccountOverview(signal: AbortSignal, request: typeof fetch = fetch): Promise<{ emails: EmailConnection[]; accounts: SocialConnection[]; workspace: OverviewWorkspace | null; emailAvailable: boolean; socialComplete: boolean; errors: string[]; failedBrandIds: string[] }> {
   let emails: EmailConnection[] = [], accounts: SocialConnection[] = [], workspace: OverviewWorkspace | null = null;
   let emailAvailable = false, socialComplete = true;
+  const links = new Map<string, {brand: OverviewBrand; linkId: string}>();
   const errors: string[] = [];
   const failedBrandIds: string[] = [];
   async function social<T>(action: string, args: Record<string, unknown>): Promise<T> {
@@ -32,6 +33,9 @@ export async function loadAccountOverview(signal: AbortSignal, request: typeof f
           await Promise.all(result.brands.slice(i, i + 4).map(async brand => {
             try {
               const data = await social<{ accounts: Omit<SocialConnection, "brand">[] }>("social_account_list", { brandId: brand.id });
+              for (const row of data.accounts) {
+                if (row.provider === "email") links.set(row.asset_id, {brand, linkId:row.id});
+              }
               accounts.push(...data.accounts.filter(a => a.provider !== "email").map(a => ({ ...a, brand })));
             } catch { socialComplete = false; failedBrandIds.push(brand.id); errors.push(`Connections for ${brand.name} could not be loaded.`); }
           }));
@@ -39,6 +43,7 @@ export async function loadAccountOverview(signal: AbortSignal, request: typeof f
       } catch { socialComplete = false; errors.push("Brands and social accounts could not be loaded. Refresh to try again."); }
     })(),
   ]);
+  emails = emails.map(mail => ({...mail, ...links.get(mail.id)}));
   accounts = accounts.sort((a, b) => a.name.localeCompare(b.name));
   return { emails, accounts, workspace, emailAvailable, socialComplete, errors, failedBrandIds };
 }

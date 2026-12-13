@@ -1,4 +1,5 @@
 "use client";
+import { selectWorkspaceBrand } from "../BrandNavigation";
 import {useEffect,useState} from "react";
 import {createPublishingWorkspaceRequests} from "./workspace-requests";
 import {publishingAccessState} from "./access-state";
@@ -67,7 +68,7 @@ export default function Publishing(){
  const activityReady=!!brandId&&dataState==="ready"&&loadedBrandId===brandId;
  return <section className="publishing-workspace" aria-busy={workspaceLoading||busy||!!brandId&&!activityReady&&dataState!=="error"}>
   <div className="publishing-toolbar">
-   <label>Brand<select value={brandId} disabled={busy||workspaceLoading} onChange={e=>{setDataState("loading");setLoadedBrandId("");setCaps([]);setItems([]);setCompanies([]);setCompany("");setError("");setMessage("");setBrandId(e.target.value);setGrant("");setMetaGrant("");setMetaInspection(null);setSelected(null);setFilter("all");}}><option value="">{workspaceLoading?"Loading brands…":"Choose a brand"}</option>{brands.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
+   <label>Brand<select value={brandId} disabled={busy||workspaceLoading} onChange={e=>{setDataState("loading");setLoadedBrandId("");setCaps([]);setItems([]);setCompanies([]);setCompany("");setError("");setMessage("");selectWorkspaceBrand(e.target.value);setBrandId(e.target.value);setGrant("");setMetaGrant("");setMetaInspection(null);setSelected(null);setFilter("all");}}><option value="">{workspaceLoading?"Loading brands…":"Choose a brand"}</option>{brands.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
    {activityReady&&<span className={`publishing-host-status ${enabled?"is-enabled":""}`}><span/>{enabled?"Publishing enabled":"Publishing disabled"}</span>}
   </div>
   {error&&<p className="social-alert error" role="alert">{error}</p>}

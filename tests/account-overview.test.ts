@@ -10,9 +10,11 @@ test("overview reads only authorised brands and avoids counting linked mailboxes
     const { action, args } = JSON.parse(String(init.body)); actions.push(action);
     if (action === "social_workspace_list") return Response.json({ customers: [], brands: [{ id: "allowed", name: "Example brand", customer_id: "customer" }] });
     assert.equal(action, "social_account_list"); assert.deepEqual(args, { brandId: "allowed" });
-    return Response.json({ accounts: [{ id: "linked", provider: "email", name: "Mailbox" }, { id: "page", provider: "facebook", name: "Example Page", status: "limited", capabilities: {} }] });
+    return Response.json({ accounts: [{ id: "linked", asset_id: "mail", provider: "email", name: "Mailbox" }, { id: "page", provider: "facebook", name: "Example Page", status: "limited", capabilities: {} }] });
   }) as typeof fetch;
   const result = await loadAccountOverview(new AbortController().signal, request);
+  assert.equal(result.emails[0].brand?.id, "allowed");
+  assert.equal(result.emails[0].linkId, "linked");
   assert.equal(result.emails.length, 1); assert.equal(result.accounts.length, 1);
   assert.equal(result.accounts[0].brand.id, "allowed"); assert.equal(result.accounts[0].status, "limited");
   assert.deepEqual(actions, ["social_workspace_list", "social_account_list"]);

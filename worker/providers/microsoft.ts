@@ -61,8 +61,13 @@ export async function searchMicrosoft(
     "$select":
       "id,conversationId,subject,from,toRecipients,receivedDateTime,bodyPreview,hasAttachments",
   });
+  if (!query) {
+    params.delete("$search");
+    params.set("$orderby", "receivedDateTime desc");
+  }
+  const folder = query ? "" : "/mailFolders/inbox";
   const data = await providerJson<{ value: GraphMessage[] }>(
-    `${GRAPH}/messages?${params}`,
+    `${GRAPH}${folder}/messages?${params}`,
     token,
     { headers: { ConsistencyLevel: "eventual" } },
   );

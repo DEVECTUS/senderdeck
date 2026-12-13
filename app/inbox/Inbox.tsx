@@ -1,4 +1,5 @@
 "use client";
+import { selectWorkspaceBrand } from "../BrandNavigation";
 import { useEffect, useRef, useState } from "react";
 import DataLoading from "../DataLoading";
 import FeedCheck from "./FeedCheck";
@@ -8,10 +9,10 @@ import { accountLabel, createFeedReader, discoverInbox, feedsFor, filterThreads,
 const readable=(value:string)=>value.replaceAll("_"," ");
 const threadKey=(thread:InboxThread)=>`${thread.account.id}:${thread.kind}:${thread.id}`;
 const time=(at?:number|null)=>at ? new Intl.DateTimeFormat("en-AU",{dateStyle:"medium",timeStyle:"short"}).format(at) : "Date unavailable";
-export default function Inbox() {
+export default function Inbox({initialBrand=""}:{initialBrand?:string}) {
   const [workspace,setWorkspace]=useState<{brands:InboxBrand[];accounts:InboxAccount[];errors:string[]}>({brands:[],accounts:[],errors:[]});
   const [feeds,setFeeds]=useState<Feed[]>([]),[threads,setThreads]=useState<InboxThread[]>([]),[loading,setLoading]=useState(true),[refresh,setRefresh]=useState(0),[error,setError]=useState("");
-  const [brand,setBrand]=useState(""),[account,setAccount]=useState(""),[channel,setChannel]=useState(""),[kind,setKind]=useState(""),[query,setQuery]=useState("");
+  const [brand,setBrand]=useState(initialBrand),[account,setAccount]=useState(""),[channel,setChannel]=useState(""),[kind,setKind]=useState(""),[query,setQuery]=useState("");
   const [selected,setSelected]=useState<InboxThread|null>(null),[history,setHistory]=useState<History|null>(null),[reading,setReading]=useState(false),[readError,setReadError]=useState(""),[paging,setPaging]=useState("");
   const detailRequest=useRef<AbortController|null>(null),pageRequest=useRef<AbortController|null>(null);
   useEffect(()=>{
@@ -71,10 +72,10 @@ export default function Inbox() {
   const visibleFeeds=feeds.filter(f=>(!brand||f.account.brand.id===brand)&&(!account||f.account.id===account)&&(!channel||f.account.provider===channel)&&(!kind||f.kind===kind));
   const availableAccounts=workspace.accounts.filter(a=>(!brand||a.brand.id===brand)&&(!channel||a.provider===channel));
   return <>
-    <header className="workspace-heading"><div><p className="workspace-kicker">ALL BRANDS</p><h1>Social inbox</h1><p>Messages and comments across your connected accounts.</p></div><div className="inbox-heading-actions"><a className="secondary dark" href="/connect/tiktok">Connect TikTok</a><a className="secondary dark" href="/connect/youtube">Connect YouTube</a><button disabled={loading} onClick={reload}>{loading?"Checking accounts…":"Refresh inbox"}</button></div></header>
+    <header className="workspace-heading"><div><p className="workspace-kicker">{workspace.brands.find(b=>b.id===brand)?.name || "All brands"}</p><h1>Social inbox</h1><p>Messages and comments across your connected accounts.</p></div><div className="inbox-heading-actions"><a className="secondary dark" href={"/connect/tiktok"+(brand?"?brand="+encodeURIComponent(brand):"")}>Connect TikTok</a><a className="secondary dark" href={"/connect/youtube"+(brand?"?brand="+encodeURIComponent(brand):"")}>Connect YouTube</a><button disabled={loading} onClick={reload}>{loading?"Checking accounts…":"Refresh inbox"}</button></div></header>
     <div className="inbox-brief-note"><span>{visible.length} loaded threads{loading?" · Checking accounts…":""}</span><details><summary>Coverage</summary><p>Results load in pages. Search covers loaded text. Open a thread for its messages. YouTube includes published video comments and replies; some history is unavailable.</p></details></div>
     <section className="inbox-filters" aria-label="Inbox filters">
-      <label>Brand<select value={brand} onChange={e=>{setBrand(e.target.value);setAccount("");clearDetail();}}><option value="">All brands</option>{workspace.brands.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
+      <label>Brand<select value={brand} onChange={e=>{selectWorkspaceBrand(e.target.value);setBrand(e.target.value);setAccount("");clearDetail();}}><option value="">All brands</option>{workspace.brands.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
       <label>Channel<select value={channel} onChange={e=>{setChannel(e.target.value);setAccount("");clearDetail();}}><option value="">All channels</option>{["facebook","instagram","youtube","tiktok"].map(p=><option key={p} value={p}>{channelNames[p]}</option>)}</select></label>
       <label>Account<select value={account} onChange={e=>{setAccount(e.target.value);clearDetail();}}><option value="">All accounts</option>{availableAccounts.map(a=><option key={a.id} value={a.id}>{accountLabel(a)}</option>)}</select></label>
       <label>Type<select value={kind} onChange={e=>{setKind(e.target.value);clearDetail();}}><option value="">Messages & comments</option><option value="message">Messages</option><option value="comment">Comments</option></select></label>
