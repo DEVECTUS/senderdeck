@@ -18,7 +18,7 @@ SenderDeck connects AI clients to explicitly selected accounts so you can review
 | LinkedIn | Explicit capability blockers and programme/data-use requirements | No live community or inbox access; Page messaging requires separate partner access |
 | Other social capabilities | Instagram mentions, social attachment sending and provider-specific history extensions | Unavailable pending validation |
 
-The project currently exposes **69 MCP tools**: 15 email tools and 54 social/workspace tools. A deployed adapter is not proof that a provider has approved access or that an inbox was checked. The hosted service reports connection capabilities and coverage limits explicitly.
+The project currently exposes **73 MCP tools**: 15 email tools and 58 social/workspace tools. A deployed adapter is not proof that a provider has approved access or that an inbox was checked. The hosted service reports connection capabilities and coverage limits explicitly.
 
 
 The **Social inbox** (`/inbox`) combines available Facebook and Instagram messages and comments and read-only YouTube video comments across all authorised brands. Filter by brand, account, channel, type or loaded text. Each account keeps its own check result and page cursor. Open a thread to read history and load more replies. Coverage limits, paused connections and provider failures remain visible; an empty local list does not prove an empty provider inbox. See [Social inbox and YouTube setup](docs/SOCIAL-INBOX.md).

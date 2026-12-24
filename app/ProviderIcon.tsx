@@ -5,7 +5,7 @@ const ProviderImage = (Image as typeof Image & { default?: typeof Image }).defau
 
 const marks: Record<string, string> = {
   google: "google.png", microsoft: "microsoft.svg", openai: "openai.svg",
-  facebook: "facebook.svg", instagram: "instagram.svg", youtube: "youtube.svg", meta: "meta.svg", linkedin: "linkedin.svg", whatsapp: "whatsapp.svg",
+  facebook: "facebook.svg", instagram: "instagram.svg", youtube: "youtube.svg", tiktok: "tiktok.svg", meta: "meta.svg", linkedin: "linkedin.svg", whatsapp: "whatsapp.svg",
 };
 
 /** Decorative provider mark: the adjacent provider/account name is the label. */

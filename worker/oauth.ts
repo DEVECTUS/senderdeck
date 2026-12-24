@@ -3,6 +3,7 @@ import { googleScopes, microsoftScopes, saveAccount } from "./accounts";
 import { randomBase64Url, sha256Base64Url } from "./crypto";
 import type { Env, Provider } from "./env";
 import { oauthBrowserCookie, oauthBrowserRedirect, requireOAuthBrowser } from "./oauth-browser";
+import { admins, brandFor } from "./social/model";
 
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 
@@ -48,7 +49,14 @@ async function startOAuth(request: Request, env: Env, provider: Provider): Promi
   const userId = await requireUserId(request, env);
   assertProviderConfigured(env, provider);
   const label = (url.searchParams.get("label") || defaultLabel(provider)).trim().slice(0, 80);
-  const state = randomBase64Url();
+  // Bind the return destination to the same single-use state as the mailbox.
+  // Assignment still requires an explicit action after the provider identifies it.
+  const brand = url.searchParams.get("brand");
+  if (brand) {
+    if (!/^[a-zA-Z0-9_-]{1,100}$/.test(brand)) throw new HttpError(400, "Invalid brand.");
+    await brandFor(env, userId, brand, admins);
+  }
+  const state = randomBase64Url() + (brand ? "." + brand : "");
   const stateHash = await sha256Base64Url(state);
   const codeVerifier = randomBase64Url(48);
   const codeChallenge = await sha256Base64Url(codeVerifier);
@@ -130,6 +138,15 @@ async function finishOAuth(request: Request, env: Env, provider: Provider): Prom
     scopes: token.scopes,
   });
 
+  const brand = state.split(".")[1];
+  if (brand) {
+    const query = new URLSearchParams({brand, mailbox: account.id});
+    return new Response(null, {status:303, headers:{
+      location: "/accounts?" + query + "#mailboxes",
+      "cache-control": "no-store",
+      "set-cookie": await oauthBrowserCookie(state, true),
+    }});
+  }
   return new Response(
     oauthResultPage(true, `${account.email} is connected as “${account.label}”.`, provider),
     {

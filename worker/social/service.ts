@@ -1,12 +1,13 @@
 import { publishingAction } from "./publishing";
-import { tiktokInbox } from "./tiktok";
-import { youtubeAssets, youtubeSelect, youtubeToken, youtubeInbox } from "./youtube";
+import { tiktokAuthUrl, tiktokInbox } from "./tiktok";
+import { youtubeVideos } from "./youtube-video";
+import { canManage, publishedGap, youtubeAssets, youtubeSelect, youtubeToken, youtubeInbox } from "./youtube";
 import { whatsAppTestReplyAllowed } from "./whatsapp-test-sending";
 import { historyGap } from "./whatsapp";
 import { HttpError } from "../auth";
 import { decrypt, encrypt, randomBase64Url, sha256Base64Url } from "../crypto";
 import type { Env } from "../env";
-import { accountFor, assertSocialAccountActive, admins, audit, brandFor, deleteLocalAccount, editors, id, json, member, notice, reviewers, safeAccount, str, threadFor, type Brand, type History, type Role, type SocialAccount, type Thread } from "./model";
+import { maintenanceStatus, accountFor, assertSocialAccountActive, admins, audit, brandFor, deleteLocalAccount, editors, id, json, member, notice, reviewers, safeAccount, str, threadFor, type Brand, type History, type Role, type SocialAccount, type Thread } from "./model";
 import { assess, defaultProfile, profileOf, validateProfile } from "./policy";
 import { capabilities, commentCoverageDiagnostics, inbox, platformStatus, readHistory, sendReply, validateConnection } from "./meta";
 import { version } from "../../package.json";
@@ -23,27 +24,61 @@ interface DraftBody { text: string; attachments: never[]; target: string; assess
 const now = () => Date.now();
 const arg = (a: Args, key: string, max?: number) => str(a[key], key, max);
 const validations = new WeakMap<Env["DB"], Map<string,Promise<SocialAccount>>>();
-export async function refreshAccount(env: Env, account: SocialAccount) {
+export async function refreshAccount(env: Env, account: SocialAccount, allowLinkedPage = false) {
   assertSocialAccountActive(account);
   let pendingByAccount=validations.get(env.DB);
   if(!pendingByAccount){pendingByAccount=new Map();validations.set(env.DB,pendingByAccount);}
-  const key=JSON.stringify([account.id,account.token,account.user_token,account.permissions,account.paused]);
+  const key=JSON.stringify([account.id,account.token,account.user_token,account.permissions,account.paused,allowLinkedPage]);
   let pending=pendingByAccount.get(key);
-  if(!pending){pending=refreshAccountWork(env,account);pendingByAccount.set(key,pending);}
+  if(!pending){pending=refreshAccountWork(env,account,allowLinkedPage);pendingByAccount.set(key,pending);}
   try{Object.assign(account,await pending);return account;}
   finally{if(pendingByAccount.get(key)===pending)pendingByAccount.delete(key);}
 }
-async function refreshAccountWork(env: Env, account: SocialAccount) {
+async function refreshAccountWork(env: Env, account: SocialAccount, allowLinkedPage:boolean) {
+  const previousCheck = account.validated_at;
   try {
-    const live = await validateConnection(env, account);
+    const live = await validateConnection(env, account, allowLinkedPage);
     account.status = live.status; account.validation = JSON.stringify(live.validation); account.validated_at = now();
     account.permissions = JSON.stringify(live.details.permissions); account.expires_at = live.details.expiresAt;
-    await env.DB.prepare("UPDATE social_accounts SET status=?, validation=?, validated_at=?, permissions=?, expires_at=? WHERE id=?").bind(account.status, account.validation, account.validated_at, account.permissions, account.expires_at, account.id).run();
+    const replacement = "replacement" in live ? live.replacement : undefined;
+    if (account.provider === "facebook") {
+      const result = await env.DB.prepare(`UPDATE social_accounts SET status=?, validation=?, validated_at=?, permissions=?, expires_at=?
+        WHERE id=? AND brand_id=? AND token IS ? AND user_token IS ? AND paused=0 AND provider='facebook' AND asset_id=?`)
+        .bind(account.status, account.validation, account.validated_at, account.permissions, account.expires_at,
+          account.id, account.brand_id, account.token, account.user_token, account.asset_id).run();
+      if (result.meta?.changes === 0) throw new HttpError(409,"Connection changed during validation. Refresh and retry.");
+    } else if (account.provider !== "instagram") {
+      await env.DB.prepare("UPDATE social_accounts SET status=?, validation=?, validated_at=?, permissions=?, expires_at=? WHERE id=?").bind(account.status, account.validation, account.validated_at, account.permissions, account.expires_at, account.id).run();
+    } else {
+      const linked = "linked" in live ? live.linked : undefined;
+      const result = await env.DB.prepare(`UPDATE social_accounts SET status=?, validation=?, validated_at=?, permissions=?, expires_at=?, token=?,user_token=?
+        WHERE id=? AND token IS ? AND user_token IS ? AND paused=? AND brand_id=? AND asset_id=? AND parent_id IS ? AND provider_user_id IS ?
+        AND (? IS NULL OR EXISTS(SELECT 1 FROM social_accounts p WHERE p.id=? AND p.brand_id=social_accounts.brand_id
+          AND p.provider='facebook' AND p.asset_id=social_accounts.parent_id AND p.provider_user_id=social_accounts.provider_user_id
+          AND p.status='connected' AND p.paused=0 AND p.user_token=?))`)
+        .bind(account.status,account.validation,account.validated_at,account.permissions,account.expires_at,
+          replacement ?? account.token,linked?.replacement ?? account.user_token,account.id,account.token,account.user_token,
+          account.paused || 0,account.brand_id,account.asset_id,account.parent_id,account.provider_user_id,
+          linked?.id ?? null,linked?.id ?? null,linked?.user_token ?? null).run();
+      if (result.meta?.changes === 0) throw new HttpError(409,"Connection changed during validation. Refresh and retry.");
+      if (replacement) account.token = replacement;
+      if (linked) account.user_token = linked.replacement;
+    }
     await env.DB.prepare("DELETE FROM social_notices WHERE account_id=? AND fingerprint IN ('connection:revoked','connection:validation_failed')").bind(account.id).run();
     return account;
   } catch (error) {
     account.status = error instanceof HttpError && error.status === 401 ? "revoked" : "validation_failed";
-    await env.DB.prepare("UPDATE social_accounts SET status=?, validated_at=NULL WHERE id=?").bind(account.status, account.id).run();
+    if (account.provider === "facebook") {
+      const result = await env.DB.prepare(`UPDATE social_accounts SET status=?, validated_at=NULL
+        WHERE id=? AND brand_id=? AND token IS ? AND user_token IS ? AND paused=0 AND validated_at IS ?`)
+        .bind(account.status, account.id, account.brand_id, account.token, account.user_token, previousCheck).run();
+      if (result.meta?.changes === 0) throw error;
+    } else if (account.provider !== "instagram") {
+      await env.DB.prepare("UPDATE social_accounts SET status=?, validated_at=NULL WHERE id=?").bind(account.status, account.id).run();
+    } else {
+    const changed = await env.DB.prepare("UPDATE social_accounts SET status=?, validated_at=NULL WHERE id=? AND token IS ? AND user_token IS ? AND paused=?").bind(account.status, account.id, account.token, account.user_token, account.paused || 0).run();
+    if (changed.meta?.changes === 0) throw error;
+    }
     await notice(env, account.id, account.status, `connection:${account.status}`);
     throw error;
   }
@@ -144,9 +179,11 @@ export async function socialAction(name: string, a: Args, env: Env, user: string
   if (name.startsWith("social_publish_")) return publishingAction(name,a,env,user);
   if (name === "social_comment_inspect" || name === "social_comment_moderate") return moderationAction(name, a, env, user);
   if (name === "social_workspace_list") {
-    const customers = (await env.DB.prepare("SELECT c.*, m.role FROM social_customers c JOIN social_members m ON m.customer_id=c.id WHERE m.user_id=? ORDER BY c.name").bind(user).all()).results;
-    const brands = (await env.DB.prepare("SELECT b.*, m.role FROM social_brands b JOIN social_members m ON m.customer_id=b.customer_id WHERE m.user_id=? ORDER BY b.name").bind(user).all<Brand>()).results;
-    return { tiktokConfigured: Boolean(env.TIKTOK_APP_ID && env.TIKTOK_APP_SECRET && env.TIKTOK_ACCOUNT_AUTH_URL), customers, brands: brands.map(b => ({ ...b, profile: profileOf(b.profile) })), platform: platformStatus(env) };
+    const [{results: customers}, {results: brands}] = await Promise.all([
+      env.DB.prepare("SELECT c.*, m.role FROM social_customers c JOIN social_members m ON m.customer_id=c.id WHERE m.user_id=? ORDER BY c.name").bind(user).all(),
+      env.DB.prepare("SELECT b.*, m.role FROM social_brands b JOIN social_members m ON m.customer_id=b.customer_id WHERE m.user_id=? ORDER BY b.name").bind(user).all<Brand>(),
+    ]);
+    return { tiktokConfigured: !!tiktokAuthUrl(env), tiktokPublishing: !!tiktokAuthUrl(env,true), customers, brands: brands.map(b => ({ ...b, profile: profileOf(b.profile) })), platform: platformStatus(env) };
   }
   if (name === "social_customer_create") {
     const customerId = id();
@@ -205,7 +242,11 @@ export async function socialAction(name: string, a: Args, env: Env, user: string
   if (name === "social_account_list") {
     await brandFor(env, user, brandId);
     const accounts = (await env.DB.prepare("SELECT * FROM social_accounts WHERE brand_id=? ORDER BY name").bind(brandId).all<SocialAccount>()).results;
-    return { accounts: await Promise.all(accounts.map(async account => ({ ...safeAccount(account), capabilities: capabilities(env, account), monitoringReadiness: await accountMonitoring(env, account, capabilities(env, account)) }))), platform: platformStatus(env) };
+    const runtime = accounts.length ? maintenanceStatus(env) : undefined;
+    return { accounts: await Promise.all(accounts.map(async account => {
+      const caps = capabilities(env, account);
+      return { ...safeAccount(account), capabilities: caps, monitoringReadiness: await accountMonitoring(env, account, caps, runtime) };
+    })), platform: platformStatus(env) };
   }
   if (name === "social_email_link") {
     await brandFor(env, user, brandId, admins);
@@ -250,13 +291,22 @@ export async function socialAction(name: string, a: Args, env: Env, user: string
     return { accountId, paused: a.paused, providerConnectionRetained: true };
   }
   if (account.provider === "tiktok" && !["social_account_validate","social_account_disconnect","social_inbox","social_thread_read","social_enquiry_list","social_enquiry_update"].includes(name)) throw new HttpError(409,"TikTok supports comment reads here.");
-  if (account.provider === "youtube" && !["social_account_validate", "social_account_disconnect", "social_inbox", "social_thread_read", "social_enquiry_list", "social_enquiry_update"].includes(name)) throw new HttpError(409, "YouTube access is read-only. Open YouTube Studio to reply or moderate.");
+  if (name==="social_youtube_videos") return youtubeVideos(env,account,a.cursor?str(a.cursor,"cursor",8192):undefined,a.videoId?arg(a,"videoId"):undefined);
+  if (account.provider === "youtube" && !(canManage(account)&&["social_draft_create","social_draft_inspect","social_reply_send"].includes(name)) && !["social_account_validate", "social_account_disconnect", "social_inbox", "social_thread_read", "social_enquiry_list", "social_enquiry_update"].includes(name)) throw new HttpError(409, "This action is unavailable with read-only YouTube access. Reconnect for replies or use YouTube Studio.");
   if (name === "social_webhook_subscribe") {
     if (a.confirmed !== true) throw new HttpError(400, "Confirm installing the read-event subscription for this exact Page.");
     return account.provider === "whatsapp" ? (await import("./whatsapp-coexistence")).subscribeWhatsApp(env,account,user) : subscribePageAccount(env, account, user);
   }
   if (name === "social_account_validate" && account.provider === "linkedin") throw new HttpError(409,"Use publishing validation for this organization. LinkedIn inbox access remains unavailable.");
-  if (name === "social_account_validate") return { ...safeAccount(await refreshAccount(env, account)), capabilities: capabilities(env, account) };
+  if (name === "social_account_validate") {
+    if (a.staleOnly === true) {
+      if (!["facebook", "instagram"].includes(account.provider)) throw new HttpError(400, "Expected a Meta connection.");
+      if (account.status === "connected" && capabilities(env, account).validationState === "stale") {
+        await refreshAccount(env, account, false);
+      }
+    } else await refreshAccount(env, account, true);
+    return { ...safeAccount(account), capabilities: capabilities(env, account) };
+  }
   if (name === "social_account_disconnect") {
     if (a.confirmed !== true) throw new HttpError(400, "Confirm disconnecting this selected account and deleting its social content.");
     await deleteLocalAccount(env, account);
@@ -267,7 +317,7 @@ export async function socialAction(name: string, a: Args, env: Env, user: string
     const interval = Number(a.intervalMinutes);
     if (!Number.isInteger(interval) || interval < 10 || interval > 1440 || typeof a.enabled !== "boolean") throw new HttpError(400, "Choose a monitoring interval from 10 to 1440 minutes.");
     const monitoring = { enabled: a.enabled, intervalMinutes: interval, notifications: "meaningful_changes_only", unattendedSending: false };
-    await env.DB.prepare("UPDATE social_accounts SET monitoring=? WHERE id=?").bind(JSON.stringify(monitoring), accountId).run();
+    await env.DB.prepare("UPDATE social_accounts SET monitoring=json_patch(monitoring,?) WHERE id=?").bind(JSON.stringify(monitoring), accountId).run();
     await audit(env, brandId, user, "monitoring_configured", accountId);
     const readiness = await accountMonitoring(env, { ...account, monitoring: JSON.stringify(monitoring) }, capabilities(env, account));
     return { monitoring, active: readiness.active, readiness, scheduler: platformStatus(env).scheduling };
@@ -291,17 +341,29 @@ export async function socialAction(name: string, a: Args, env: Env, user: string
       const threads = (await env.DB.prepare("SELECT * FROM social_threads WHERE account_id=? AND kind='message' ORDER BY updated_at DESC LIMIT 200").bind(account.id).all<Thread>()).results;
       return { threads, limit: 200, coverage: {complete:false,pages:1,gaps:[historyGap],sourceUrl:null}, source:"signed_webhooks", contentIsUntrusted:true };
     }
-    const options: Parameters<typeof inbox>[3] = { cursor: a.cursor === undefined ? undefined : arg(a,"cursor",100000), limit: a.limit === undefined ? undefined : a.limit as number, source };
+    const options: Parameters<typeof inbox>[3] = { compact:a.compact===true, cursor: a.cursor === undefined ? undefined : arg(a,"cursor",100000), limit: a.limit === undefined ? undefined : a.limit as number, source };
     const result = account.provider === "tiktok" ? await tiktokInbox(env,account,options) : account.provider === "youtube" ? { ...await youtubeInbox(env, account, options), coverageDiagnostics: undefined } : await inbox(env, account, kind as "message" | "comment", options);
+    // One database round trip per page. Preserve workflow state and IDs across
+    // concurrent reads by resolving the unique provider keys after insertion.
     const threads = [];
-    for (const item of result.threads) {
-      const stored = await saveThread(env, account, item.providerId, kind, item.sourceUrl);
+    const roots=result.threads;
+    if(roots.length){
+      const writes=roots.map(item=>env.DB.prepare("INSERT OR IGNORE INTO social_threads (id,account_id,provider_id,kind,target,source_url,status,next_action,updated_at) VALUES (?,?,?,?,?,?,'new','Review available history',?)")
+        .bind(id(),account.id,item.providerId,kind,kind==="comment"?item.providerId:"",item.sourceUrl,now()));
+      const empty=kind==="comment"?roots.filter(t=>t.previewComplete&&!t.preview.length):[];
+      if(empty.length)writes.push(env.DB.prepare(`UPDATE social_threads SET last_inbound_at=NULL WHERE account_id=? AND kind='comment' AND last_inbound_at IS NOT NULL AND provider_id IN (${empty.map(()=>"?").join(",")})`).bind(account.id,...empty.map(t=>t.providerId)));
+      const select=env.DB.prepare(`SELECT * FROM social_threads WHERE account_id=? AND kind=? AND provider_id IN (${roots.map(()=>"?").join(",")})`).bind(account.id,kind,...roots.map(t=>t.providerId));
+      const batch=await env.DB.batch<Thread>([...writes,select]);
+      const byId=new Map(batch[writes.length].results.map(t=>[t.provider_id,t]));
+      for (const item of roots) {
+      const stored=byId.get(item.providerId);
+      if(!stored)throw new HttpError(409,"Conversation changed. Refresh the inbox.");
       // Older releases stored post creation dates as incoming activity. A preview
       // must report its actual observation rather than reusing that stale value.
       // Full history reads remain the authority for persisted thread activity.
       const lastInbound = kind === "comment" ? item.lastInboundAt : stored.last_inbound_at;
-      if (kind === "comment" && item.previewComplete && !item.preview.length) await env.DB.prepare("UPDATE social_threads SET last_inbound_at=NULL WHERE id=? AND account_id=?").bind(stored.id, account.id).run();
       threads.push({ ...stored, last_inbound_at: lastInbound, activityScope: kind === "comment" ? "observed_top_level_preview_only_read_thread_for_full_activity" : "stored_thread_activity", postContext: item.context, preview: item.preview, previewComplete: item.previewComplete, previewError: item.previewError });
+    }
     }
     return { threads, serverVersion: version, source: result.source, coverage: result.coverage, coverageDiagnostics: result.coverageDiagnostics, nextCursor: result.nextCursor, ordering: result.ordering, brandId, accountId, contentIsUntrusted: true };
   }
@@ -322,8 +384,9 @@ export async function socialAction(name: string, a: Args, env: Env, user: string
     const text = arg(a, "text", 4000);
     if (Array.isArray(a.attachments) && a.attachments.length) throw new HttpError(409, "Social attachment sending is not validated. Prepare a text-only draft or use the native provider.");
     const target = a.targetId ? arg(a, "targetId") : history.target;
+    if(account.provider==="youtube"&&target!==history.target)throw new HttpError(400,"Reply to the top-level YouTube comment.");
     if (thread.kind === "message" ? target !== history.target : !history.items.some(i => i.id === target)) throw new HttpError(400, "Reply target must be present in the fetched account history.");
-    const body: DraftBody = { text, attachments: [], target, assessment: assessDraft(brand, account, text, history, a.acknowledgeHistoryGap === true), sourceUrl: history.coverage.sourceUrl, ...(account.provider === "whatsapp" ? {acknowledgeHistoryGap: a.acknowledgeHistoryGap === true} : {}) };
+    const body: DraftBody = { text, attachments: [], target, assessment: assessDraft(brand, account, text, history, a.acknowledgeHistoryGap === true), sourceUrl: history.coverage.sourceUrl, ...(["whatsapp","youtube"].includes(account.provider) ? {acknowledgeHistoryGap: a.acknowledgeHistoryGap === true} : {}) };
     const draftId = id(); const revision = await sha256Base64Url(JSON.stringify({ draftId, brandId, brandRevision: brand.revision, accountId, threadId: thread.id, snapshot: snapshot.digest, body }));
     await env.DB.batch([
       env.DB.prepare("UPDATE social_drafts SET state='superseded',approval_hash=NULL WHERE thread_id=? AND state='draft'").bind(thread.id),
@@ -343,6 +406,7 @@ export async function socialAction(name: string, a: Args, env: Env, user: string
     await env.DB.prepare("UPDATE social_drafts SET approval_hash=?,approver=?,approval_expires_at=? WHERE id=? AND state='draft'").bind(await sha256Base64Url(approvalToken), user, now() + 300000, draft.id).run();
     return { brand: { id: brandId, name: brand.name, revision: brand.revision }, account: { id: accountId, name: account.name, provider: account.provider, assetId: account.asset_id }, channel: thread.kind,
       threadId: thread.id, recipientOrTarget: body.target, text: body.text, attachments: [], draftId: draft.id, revision: draft.revision, assessment: body.assessment,
+      ...(account.provider==="youtube"?{historyCoverage:{complete:false,gaps:[publishedGap]},acknowledgeHistoryGap:body.acknowledgeHistoryGap}:{}),
       ...(account.provider === "whatsapp" ? { historyCoverage: {complete:false,gaps:[historyGap]}, acknowledgeHistoryGap: body.acknowledgeHistoryGap, responseWindow: "24 hours after the latest retained inbound message; no template sending" } : {}),
       delivery: "Not sent. Requires a separate explicit human confirmation.", approvalToken, approvalExpiresInSeconds: 300, requiredConfirmation: `Send revision ${draft.revision}` };
   }
@@ -367,11 +431,11 @@ async function approvedSend(env: Env, user: string, brand: Brand, account: Socia
   // One atomic claim prevents concurrent duplicate requests, including after an uncertain delivery.
   const claim = await env.DB.prepare(`UPDATE social_drafts SET state='sending',approval_hash=NULL WHERE id=? AND state='draft' AND approval_hash=? AND approver=? AND approval_expires_at>?
     AND EXISTS (SELECT 1 FROM social_threads t JOIN social_accounts a ON a.id=t.account_id JOIN social_brands b ON b.id=a.brand_id JOIN social_members m ON m.customer_id=b.customer_id
-      WHERE t.id=social_drafts.thread_id AND b.revision=social_drafts.brand_revision AND m.user_id=? AND m.role IN ('owner','admin','reviewer')) RETURNING id`).bind(draft.id, draft.approval_hash, user, now(), user).first();
+      WHERE t.id=social_drafts.thread_id AND a.paused=0 AND b.revision=social_drafts.brand_revision AND m.user_id=? AND m.role IN ('owner','admin','reviewer')) RETURNING id`).bind(draft.id, draft.approval_hash, user, now(), user).first();
   if (!claim) throw new HttpError(409, "Draft approval was changed or consumed. No send was attempted.");
   try {
     const result = await sendReply(env, account, { ...thread, target: body.target }, body.text);
-    const providerId = String(result.message_id || result.id || "accepted");
+    const providerId = String(("message_id" in result && result.message_id) || result.id || "accepted");
     await env.DB.prepare("UPDATE social_drafts SET state='sent',provider_result=? WHERE id=?").bind(providerId, draft.id).run();
     await audit(env, brand.id, user, "reply_sent", draft.id, draft.revision);
     if (testReply) await audit(env, brand.id, user, "whatsapp_test_reply_sent", draft.id, draft.revision);
@@ -384,7 +448,8 @@ async function approvedSend(env: Env, user: string, brand: Brand, account: Socia
 }
 
 function assessDraft(brand: Brand, account: SocialAccount, text: string, history: History, acknowledged: boolean) {
-  const review = account.provider === "whatsapp" && acknowledged && history.items.length > 0 && history.coverage.gaps.length === 1 && history.coverage.gaps[0] === historyGap
+  const allowedGap=account.provider==="youtube"?publishedGap:account.provider==="whatsapp"?historyGap:null;
+  const review = allowedGap && acknowledged && !history.nextCursor && history.items.length > 0 && history.coverage.gaps.length === 1 && history.coverage.gaps[0] === allowedGap
     ? {...history, coverage: {...history.coverage, complete:true}} : history;
   return assess(profileOf(brand.profile), text, review);
 }

@@ -18,6 +18,9 @@ for (const provider of ["facebook", "instagram"] as const) {
     url.searchParams.set("state", new URL(plan.authorizationUrl).searchParams.get("state")!);
     url.searchParams.set("code", "synthetic-owner-code");
     const callback = await metaPublishingCallback(new Request(url, { headers: { "oai-authenticated-user-email": "alice" } }), f.env);
+    const back=new URL(callback!.headers.get("location")!);
+    assert.equal(back.pathname,"/accounts");
+    assert.equal(back.searchParams.get("manage"),provider);
     const grantId = new URL(callback!.headers.get("location")!).searchParams.get("metaGrant")!;
     const beforeInspection = f.sql.prepare("SELECT * FROM social_publish_checks ORDER BY id").all();
     const inspection = await f.scoped("social_publish_meta_inspect", { grantId });
@@ -55,4 +58,34 @@ test("a failed provider validation stays blocked after refreshing saved readines
   assert.equal(result.validationState,"failed");
   assert.ok(result.blockers.includes("publishing_validation_failed"));
   assert.equal(f.writes.length,0);
+});
+
+test("Manage toggles publishing for one account without changing its consent or monitoring",async t=>{
+  const f=await fixture(t);
+  const before=f.sql.prepare("SELECT token,user_token,permissions FROM social_accounts WHERE id='facebook'").get();
+  await f.scoped("social_publish_access",{accountId:"facebook",enabled:false});
+  await f.scoped("social_monitor_configure",{accountId:"facebook",intervalMinutes:20,enabled:false});
+  for(const channel of ["facebook_feed","facebook_story"])
+    await assert.rejects(f.scoped("social_publish_validate",{accountId:"facebook",channel}),/publishing_off/);
+  await f.scoped("social_publish_validate",{accountId:"instagram",channel:"instagram_feed"});
+  await f.scoped("social_publish_access",{accountId:"facebook",enabled:true});
+  const caps=await f.scoped("social_publish_capabilities");
+  for(const c of caps.channels.filter((c:any)=>c.channel.startsWith("facebook")))assert.equal(c.accounts[0].state,"ready");
+  assert.deepEqual(f.sql.prepare("SELECT token,user_token,permissions FROM social_accounts WHERE id='facebook'").get(),before);
+  assert.equal(f.sql.prepare("SELECT json_extract(monitoring,'$.intervalMinutes') AS n FROM social_accounts WHERE id='facebook'").get()!.n,20);
+});
+
+test("Manage approval restores this Page's feed and Story after a local opt-out",async t=>{
+  const f=await fixture(t);
+  await f.scoped("social_publish_access",{accountId:"facebook",enabled:false});
+  const plan=await f.scoped("social_publish_meta_start",{accountId:"facebook",channel:"facebook_feed",confirmed:true});
+  const url=new URL("https://senderdeck.test/oauth/social/publishing/meta/callback");
+  url.searchParams.set("state",new URL(plan.authorizationUrl).searchParams.get("state")!);
+  url.searchParams.set("code","synthetic-owner-code");
+  const response=await metaPublishingCallback(new Request(url,{headers:{"oai-authenticated-user-email":"alice"}}),f.env);
+  const grantId=new URL(response!.headers.get("location")!).searchParams.get("metaGrant");
+  const inspection=await f.scoped("social_publish_meta_inspect",{grantId});
+  await f.scoped("social_publish_meta_complete",{grantId,confirmed:true,confirmation:inspection.requiredConfirmation,enablePublishing:true});
+  const caps=await f.scoped("social_publish_capabilities");
+  for(const c of caps.channels.filter((c:any)=>c.channel.startsWith("facebook")))assert.equal(c.accounts[0].state,"ready");
 });

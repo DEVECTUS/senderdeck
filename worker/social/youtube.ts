@@ -5,6 +5,8 @@ import { oauthBrowserCookie, oauthBrowserRedirect, requireOAuthBrowser } from ".
 import { admins, assertSocialAccountActive, audit, brandFor, id, json, type History, type HistoryItem, type SocialAccount, type Thread } from "./model";
 
 export const youtubeScope = "https://www.googleapis.com/auth/youtube.readonly";
+export const manageScope = "https://www.googleapis.com/auth/youtube.force-ssl";
+export const canManage = (account:SocialAccount) => account.provider==="youtube" && json<string[]>(account.permissions).includes(manageScope);
 // Reuse the registered Google web-client callback; purpose-bound state routes
 // YouTube before the mailbox handler without changing Gmail scopes or tokens.
 const callbackPath = "/oauth/google/callback";
@@ -20,7 +22,7 @@ export function youtubeFailureResponse(error: unknown, progress: OAuthProgress =
     : message.includes("did not grant") ? "permission_required"
     : message.includes("did not return a YouTube channel") ? "no_channel"
     : error instanceof HttpError && error.status === 401 ? "signin_required"
-    : "failed";
+    : ["token_exchange","channel_discovery","grant_storage","state_validation"].includes(progress.stage) ? progress.stage : "failed";
   // Never log OAuth URLs, codes, cookies, provider bodies or credentials.
   console.warn("YouTube connection failed", {stage: progress.stage, reason, status: error instanceof HttpError ? error.status : 500});
   const query = new URLSearchParams({connection: reason});
@@ -30,6 +32,7 @@ export function youtubeFailureResponse(error: unknown, progress: OAuthProgress =
 export function isYoutubeCallback(url:URL) {
   return url.pathname === "/oauth/social/youtube/callback" || (url.pathname === callbackPath && url.searchParams.get("state")?.startsWith("youtube:") === true);
 }
+export const publishedGap="Published replies only. Held and deleted comments are unavailable.";
 const coverageGap = "Published video comments only. Held comments, spam, community posts and live chat are not included.";
 type Channel = { id: string; name: string };
 type Grant = { kind: "youtube"; accessToken: string; refreshToken?: string; expiresAt: number; scopes: string[]; channels: Channel[] };
@@ -46,15 +49,18 @@ function configured(env: Env) {
 }
 async function googleToken(env: Env, params: Record<string, string>) {
   configured(env);
-  const response = await fetch("https://oauth2.googleapis.com/token", { method: "POST", redirect: "error", signal: AbortSignal.timeout(20000), headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID!, client_secret: env.GOOGLE_CLIENT_SECRET!, ...params }) });
+  const response = await fetch("https://oauth2.googleapis.com/token", { method: "POST", redirect: "manual", signal: AbortSignal.timeout(20000), headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID!, client_secret: env.GOOGLE_CLIENT_SECRET!, ...params }) });
+  // Workers support manual or follow only. Never forward credentials on redirects.
+  if(response.status>=300 && response.status<400)throw new YouTubeError(502,"Unexpected Google token redirect.","token_failed");
   const body = await response.json() as { access_token?: string; refresh_token?: string; expires_in?: number; scope?: string; error?: string };
   if (!response.ok || !body.access_token) throw new YouTubeError(response.status === 400 || response.status === 401 ? 401 : 502, "YouTube authorisation failed. Reconnect this channel; no mailbox permission was changed.", body.error === "invalid_client" ? "oauth_configuration" : body.error === "invalid_grant" ? "expired" : "token_failed");
   return body as typeof body & { access_token: string };
 }
-async function api<T>(token: string, resource: "channels" | "commentThreads" | "comments", params: Record<string, string>): Promise<Page<T>> {
+export async function api<T>(token: string, resource: "channels" | "playlistItems" | "videos" | "commentThreads" | "comments", params: Record<string, string>): Promise<Page<T>> {
   const url = new URL(`https://www.googleapis.com/youtube/v3/${resource}`);
   url.search = new URLSearchParams(params).toString();
-  const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(20000), headers: { authorization: `Bearer ${token}` } });
+  const response = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(20000), headers: { authorization: `Bearer ${token}` } });
+  if(response.status>=300 && response.status<400)throw new YouTubeError(502,"Unexpected YouTube redirect.","channel_access_denied");
   const body = await response.json() as Page<T> & { error?: { errors?: { reason?: string }[] } };
   if (!response.ok) {
     const reason = body.error?.errors?.[0]?.reason;
@@ -66,6 +72,7 @@ async function api<T>(token: string, resource: "channels" | "commentThreads" | "
     throw new YouTubeError(response.status === 401 ? 401 : response.status === 403 ? 403 : 502, message,
       reason === "accessNotConfigured" ? "api_disabled" : reason === "youtubeSignupRequired" ? "no_channel" : response.status === 401 ? "token_failed" : ["quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded"].includes(reason || "") ? "quota" : "channel_access_denied");
   }
+  if (body.items === undefined && (body as {pageInfo?:{totalResults:number}}).pageInfo?.totalResults===0) return {...body,items:[]};
   if (!Array.isArray(body.items)) throw new HttpError(502, "YouTube returned an unexpected collection.");
   return body;
 }
@@ -92,12 +99,13 @@ async function performYoutubeOAuth(request: Request, env: Env, progress: OAuthPr
   if (url.pathname.endsWith("/start")) {
     const brandId = url.searchParams.get("brand") || "";
     await brandFor(env, user, brandId, admins);
+    const manage=url.searchParams.get("access")==="manage";
     const state = `youtube:${randomBase64Url()}`, verifier = randomBase64Url();
     const redirect = origin(env) + callbackPath;
     await env.DB.prepare("INSERT INTO social_grants (id,brand_id,user_id,encrypted,expires_at) VALUES (?,?,?,?,?)")
-      .bind(`youtube-oauth:${await sha256Base64Url(state)}`, brandId, user, await encrypt(JSON.stringify({ kind: "youtube_oauth", verifier, redirect }), env.TOKEN_ENCRYPTION_KEY), Date.now() + 600000).run();
+      .bind(`youtube-oauth:${await sha256Base64Url(state)}`, brandId, user, await encrypt(JSON.stringify({ kind: "youtube_oauth", verifier, redirect, manage }), env.TOKEN_ENCRYPTION_KEY), Date.now() + 600000).run();
     const authorization = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-    authorization.search = new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID!, redirect_uri: redirect, response_type: "code", scope: youtubeScope, access_type: "offline", include_granted_scopes: "false", prompt: "consent select_account", state, code_challenge: await sha256Base64Url(verifier), code_challenge_method: "S256" }).toString();
+    authorization.search = new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID!, redirect_uri: redirect, response_type: "code", scope: manage ? youtubeScope+" "+manageScope : youtubeScope, access_type: "offline", include_granted_scopes: "false", prompt: "consent select_account", state, code_challenge: await sha256Base64Url(verifier), code_challenge_method: "S256" }).toString();
     return oauthBrowserRedirect(authorization.toString(), state);
   }
   const state = url.searchParams.get("state");
@@ -110,16 +118,16 @@ async function performYoutubeOAuth(request: Request, env: Env, progress: OAuthPr
   if (!row) throw new HttpError(409, "This YouTube connection expired or was already used. Start again.");
   progress.brandId = row.brand_id;
   await brandFor(env, user, row.brand_id, admins);
-  const proof = json<{ kind: string; verifier: string; redirect: string }>(await decrypt(row.encrypted, env.TOKEN_ENCRYPTION_KEY));
+  const proof = json<{ kind: string; manage?:boolean; verifier: string; redirect: string }>(await decrypt(row.encrypted, env.TOKEN_ENCRYPTION_KEY));
   if (proof.kind !== "youtube_oauth" || proof.redirect !== origin(env) + url.pathname) throw new HttpError(403, "YouTube connection purpose mismatch.");
   const destination = new URL("/connect/youtube", origin(env)); destination.searchParams.set("brand", row.brand_id);
   if (url.searchParams.has("error") || !url.searchParams.get("code")) destination.searchParams.set("connection", "cancelled");
   else {
     progress.stage = "token_exchange";
     const token = await googleToken(env, { grant_type: "authorization_code", code: url.searchParams.get("code")!, code_verifier: proof.verifier, redirect_uri: proof.redirect });
-    const scopes = token.scope?.split(" ") || [];
+    const scopes = (token.scope?.split(/\s+/) || []).filter(s=>s===youtubeScope || (proof.manage && s===manageScope));
     progress.stage = "scope_validation";
-    if (!scopes.includes(youtubeScope)) throw new HttpError(403, "Google did not grant read-only YouTube access. No connection was saved.");
+    if (!scopes.includes(youtubeScope) || (proof.manage && !scopes.includes(manageScope))) throw new HttpError(403, "Google did not grant requested YouTube access. No connection was saved.");
     progress.stage = "channel_discovery";
     const owned = await channels(token.access_token);
     if (!owned.length) throw new HttpError(409, "Google did not return a YouTube channel for this identity. Select the account or Brand Account that owns the channel.");
@@ -148,14 +156,18 @@ export async function youtubeSelect(env: Env, user: string, brandId: string, gra
   if (!selected || !(await channels(grant.accessToken)).some(c => c.id === channelId)) throw new HttpError(403, "This channel is not authorised by the selected Google identity.");
   const existing = await env.DB.prepare("SELECT * FROM social_accounts WHERE provider='youtube' AND asset_id=?").bind(channelId).first<SocialAccount>();
   if (existing && existing.brand_id !== brandId) throw new HttpError(409, "This YouTube channel is already assigned to another brand. Its connection was preserved.");
-  if (!grant.refreshToken && !existing?.user_token) throw new HttpError(409, "Google did not provide offline access. Restart YouTube authorisation with consent; existing credentials were preserved.");
+  const readOnly=!grant.scopes.includes(manageScope);
+  if (!grant.refreshToken && (!existing?.user_token || canManage(existing)===readOnly)) throw new HttpError(409, "Google did not provide offline access. Restart YouTube authorisation with consent; existing credentials were preserved.");
+  const claimed=await env.DB.prepare("DELETE FROM social_grants WHERE id=? AND brand_id=? AND user_id=? AND expires_at>? RETURNING id").bind(grantId,brandId,user,Date.now()).first();
+  if(!claimed)throw new HttpError(409,"YouTube channel selection expired. Restart Google authorisation.");
   const accountId = existing?.id || id();
   await env.DB.prepare("INSERT INTO social_accounts (id,brand_id,provider,asset_id,name,token,user_token,expires_at,permissions,status,validation,monitoring,created_at) VALUES (?,?,'youtube',?,?,?,?,?,?,'connected',?,'{}',?) ON CONFLICT(provider,asset_id) DO UPDATE SET name=excluded.name,token=excluded.token,user_token=excluded.user_token,expires_at=excluded.expires_at,permissions=excluded.permissions,status='connected',validation=excluded.validation,validated_at=NULL WHERE social_accounts.brand_id=excluded.brand_id")
-    .bind(accountId, brandId, channelId, selected.name, await encrypt(grant.accessToken, env.TOKEN_ENCRYPTION_KEY), grant.refreshToken ? await encrypt(grant.refreshToken, env.TOKEN_ENCRYPTION_KEY) : existing!.user_token, grant.expiresAt, JSON.stringify(grant.scopes), JSON.stringify({ readOnly: true }), Date.now()).run();
+    .bind(accountId, brandId, channelId, selected.name, await encrypt(grant.accessToken, env.TOKEN_ENCRYPTION_KEY), grant.refreshToken ? await encrypt(grant.refreshToken, env.TOKEN_ENCRYPTION_KEY) : existing!.user_token, grant.expiresAt, JSON.stringify(grant.scopes), JSON.stringify({ readOnly }), Date.now()).run();
   const saved = await env.DB.prepare("SELECT id,brand_id FROM social_accounts WHERE provider='youtube' AND asset_id=?").bind(channelId).first<{id:string;brand_id:string}>();
   if (!saved || saved.brand_id !== brandId || saved.id !== accountId) throw new HttpError(409, "Channel assignment changed. Reload before connecting.");
+
   await audit(env, brandId, user, "youtube_connected", accountId);
-  return { accountId, channelId, readOnly: true };
+  return { accountId, channelId, readOnly };
 }
 export async function youtubeToken(env: Env, account: SocialAccount) {
   assertSocialAccountActive(account);
@@ -163,21 +175,23 @@ export async function youtubeToken(env: Env, account: SocialAccount) {
   if (!account.expires_at || account.expires_at > Date.now() + 60000) return decrypt(account.token, env.TOKEN_ENCRYPTION_KEY);
   if (!account.user_token) throw new HttpError(401, "YouTube access expired. Reconnect this channel.");
   const token = await googleToken(env, { grant_type: "refresh_token", refresh_token: await decrypt(account.user_token, env.TOKEN_ENCRYPTION_KEY) });
+  const previous = account.token;
   account.token = await encrypt(token.access_token, env.TOKEN_ENCRYPTION_KEY);
   account.expires_at = Date.now() + (token.expires_in || 3600) * 1000;
-  await env.DB.prepare("UPDATE social_accounts SET token=?,expires_at=? WHERE id=? AND provider='youtube'").bind(account.token, account.expires_at, account.id).run();
+  const saved=await env.DB.prepare("UPDATE social_accounts SET token=?,expires_at=? WHERE id=? AND provider='youtube' AND token=? AND paused=0 RETURNING id").bind(account.token, account.expires_at, account.id,previous).first();
+  if(!saved) throw new HttpError(409,"YouTube connection changed. Refresh the channel.");
   return token.access_token;
 }
 export async function validateYoutube(env: Env, account: SocialAccount) {
   const token = await youtubeToken(env, account);
   if (!(await channels(token)).some(c => c.id === account.asset_id)) throw new HttpError(403, "The Google grant does not own this saved YouTube channel.");
   await api<CommentThread>(token, "commentThreads", { part: "snippet", allThreadsRelatedToChannelId: account.asset_id, maxResults: "1", textFormat: "plainText" });
-  return { status: "connected", validation: { historyProbeVersion: 2, readOnly: true, reads: { comments: true, messages: false } as Record<string,boolean>, tasks: [] as string[], probes: {} as Record<string,{state:"verified"|"unverified"|"failed";stage:string;reason:string}>, taskDiscovery: {source:"youtube_channels_mine",state:"returned",reason:"verified_channel_membership"}, errors: [] as string[], webhook: false, historyScope: "published_video_comments" }, details: { permissions: json<string[]>(account.permissions), expiresAt: account.expires_at } };
+  return { status: "connected", validation: { historyProbeVersion: 2, readOnly: !canManage(account), reads: { comments: true, messages: false } as Record<string,boolean>, tasks: [] as string[], probes: {} as Record<string,{state:"verified"|"unverified"|"failed";stage:string;reason:string}>, taskDiscovery: {source:"youtube_channels_mine",state:"returned",reason:"verified_channel_membership"}, errors: [] as string[], webhook: false, historyScope: "published_video_comments" }, details: { permissions: json<string[]>(account.permissions), expiresAt: account.expires_at } };
 }
-async function cursor(env: Env, account: SocialAccount, scope: string, pageToken?: string) {
+export async function cursor(env: Env, account: SocialAccount, scope: string, pageToken?: string) {
   return pageToken ? encrypt(JSON.stringify({ accountId: account.id, scope, pageToken, expiresAt: Date.now() + 900000 }), env.TOKEN_ENCRYPTION_KEY) : null;
 }
-async function resume(env: Env, account: SocialAccount, scope: string, value?: string) {
+export async function resume(env: Env, account: SocialAccount, scope: string, value?: string) {
   if (!value) return undefined;
   try {
     const decoded = json<{ accountId: string; scope: string; pageToken: string; expiresAt: number }>(await decrypt(value, env.TOKEN_ENCRYPTION_KEY));
@@ -215,5 +229,5 @@ export async function youtubeHistory(env: Env, account: SocialAccount, thread: T
   const replies = root.snippet.totalReplyCount > 0 ? await api<Comment>(token, "comments", { part: "snippet", parentId: top.id, textFormat: "plainText", maxResults: "50", ...(pageToken ? { pageToken } : {}) }) : { items: [] } as Page<Comment>;
   if (replies.items.some(r => r.snippet.parentId !== top.id)) throw new HttpError(403, "YouTube returned a reply for a different thread.");
   const nextCursor = await cursor(env, account, scope, replies.nextPageToken);
-  return { items: [top, ...replies.items.map(item)], target: top.id, owned: true, nextCursor, lastInboundAt: Math.max(top.at || 0, ...replies.items.map(r => item(r).at || 0)) || null, coverage: { complete: false, pages: root.snippet.totalReplyCount > 0 ? 2 : 1, gaps: ["YouTube is read-only in SenderDeck. Published replies only; held and deleted comments are unavailable.", ...(nextCursor ? ["More replies are available."] : [])], sourceUrl: source(root) } };
+  return { items: [top, ...replies.items.map(item)], target: top.id, owned: true, nextCursor, lastInboundAt: Math.max(top.at || 0, ...replies.items.map(r => item(r).at || 0)) || null, coverage: { complete: false, pages: root.snippet.totalReplyCount > 0 ? 2 : 1, gaps: [publishedGap, ...(pageToken || replies.items.length!==root.snippet.totalReplyCount ? ["Reply history is incomplete."] : []), ...(nextCursor ? ["More replies are available."] : [])], sourceUrl: source(root) } };
 }

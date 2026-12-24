@@ -5,7 +5,7 @@ import type { Env } from "../env";
 import { admins, accountFor, brandFor, id, json, audit, notice, type SocialAccount } from "./model";
 import { advertisingAssets, advertisingGrant, advertisingAccount } from "./advertising";
 import { subscribePageAccount } from "./webhook-setup";
-import { discover, inspectToken, graph, GRAPH_VERSION, requireMeta, validateConnection, type MetaGrant } from "./meta";
+import { hasPagePublishing, discover, inspectToken, graph, graphPages, GRAPH_VERSION, requireMeta, validateConnection, type MetaGrant } from "./meta";
 
 export function publicOrigin(env: Env) {
   const url = new URL(env.SOCIAL_PUBLIC_ORIGIN || "https://senderdeck.devectus.com.au");
@@ -58,6 +58,33 @@ async function getGrant(env: Env, user: string, brandId: string, grantId: string
   if(grant.kind)throw new HttpError(403,"This grant belongs to another connection purpose.");
   return grant;
 }
+// Portfolio names can help locate missing Pages. They never become selectable
+// credentials or grant authority for a direct Page lookup.
+export async function portfolioPages(env: Env, user: string, brandId: string, grantId: string) {
+  const grant = await getGrant(env, user, brandId, grantId);
+  const details = await inspectToken(env, grant.userToken);
+  if (details.providerUserId !== grant.providerUserId || !details.permissions.includes("business_management"))
+    throw new HttpError(403, "Review Page access in Meta.");
+  const businesses = await graphPages(grant.userToken, "me/businesses", {fields:"id"});
+  const pages = new Map<string,string>();
+  let complete = businesses.coverage.complete;
+  const targets = new Set(details.granularTargets.filter(t=>t.scope==="business_management").flatMap(t=>t.ids));
+  const ids = [...new Set(businesses.rows.map(b=>b.id).filter((id): id is string =>
+    typeof id==="string" && /^\d+$/.test(id) && (!targets.size || targets.has(id))))];
+  for (let i=0;i<ids.length;i+=2) {
+    await Promise.all(ids.slice(i,i+2).flatMap(id=>["owned_pages","client_pages"].map(async edge=>{
+      try {
+        const result = await graphPages(grant.userToken, id+"/"+edge, {fields:"id,name"});
+        if (!result.coverage.complete) complete=false;
+        for (const row of result.rows) {
+          if (typeof row.id==="string" && typeof row.name==="string") pages.set(row.id,row.name);
+        }
+      } catch { complete=false; }
+    })));
+  }
+  return {pages:Array.from(pages,([id,name])=>({id,name})).sort((a,b)=>a.name.localeCompare(b.name)),complete};
+}
+
 export async function grantAssets(env: Env, user: string, brandId: string, grantId: string, kind = "social", cursor?: string, wabaId?: string) {
   const grant = await getGrant(env, user, brandId, grantId);
   if (kind === "advertising") return advertisingAssets(env, grant.userToken, cursor);
@@ -84,11 +111,15 @@ export async function selectAdvertisingAccount(env: Env, user: string, brandId: 
   const saved = await getGrant(env, user, brandId, grantId);
   const live = await advertisingGrant(env, saved.userToken, account.provider_user_id);
   if (json<string[]>(account.permissions).some(scope => !live.permissions.includes(scope))) throw new HttpError(409, "The new grant must retain the existing social permissions as well as advertising read access. No credentials were replaced.");
+  if (account.provider==="facebook" && (json<string[]>(account.permissions).includes("pages_manage_posts")
+      || json<{pagePublishingProtected?:boolean}>(account.validation).pagePublishingProtected)
+      && !hasPagePublishing(live,account.asset_id))
+    throw new HttpError(409,"This login would drop Page publishing access. Existing connection preserved.");
   const selected = await advertisingAccount(saved.userToken, advertisingId);
   const selection = { id: selected.id, name: selected.name, selectedAt: Date.now(), selectedBy: user };
   const validation = { ...json<Record<string, unknown>>(account.validation), advertisingAccount: selection };
-  const updated = await env.DB.prepare("UPDATE social_accounts SET user_token=?,permissions=?,validation=? WHERE id=? AND brand_id=? AND provider_user_id=? RETURNING id")
-    .bind(await encrypt(saved.userToken, env.TOKEN_ENCRYPTION_KEY), JSON.stringify(live.permissions), JSON.stringify(validation), account.id, brandId, live.providerUserId).first();
+  const updated = await env.DB.prepare("UPDATE social_accounts SET user_token=?,permissions=?,validation=? WHERE id=? AND brand_id=? AND provider_user_id=? AND token IS ? AND user_token IS ? AND permissions=? RETURNING id")
+    .bind(await encrypt(saved.userToken, env.TOKEN_ENCRYPTION_KEY), JSON.stringify(live.permissions), JSON.stringify(validation), account.id, brandId, live.providerUserId, account.token, account.user_token, account.permissions).first();
   if (!updated) throw new HttpError(409, "The social account changed during selection. Read it again before continuing.");
   await audit(env, brandId, user, "advertising_account_selected", account.id, selected.id);
   return { selected: selection, accountId, brandId, readOnlyMapping: true, sendingPolicyChanged: false };
@@ -108,19 +139,36 @@ export async function selectAsset(env: Env, user: string, brandId: string, grant
   const grant = provider === "whatsapp" ? { ...saved, candidates: (await whatsappAssets(env, saved.userToken, strWaba(wabaId))).assets } : await discover(env, saved.userToken);
   const asset = grant.candidates.find(a => a.provider === provider && a.assetId === assetId);
   if (!asset) throw new HttpError(403, "The selected asset is not present in the current authorisation.");
-  const existing = await env.DB.prepare("SELECT id, brand_id FROM social_accounts WHERE provider = ? AND asset_id = ?").bind(provider, assetId).first<{id: string; brand_id: string}>();
+  const existing = await env.DB.prepare("SELECT id, brand_id, permissions, token, user_token, validation FROM social_accounts WHERE provider = ? AND asset_id = ?").bind(provider, assetId).first<{id: string; brand_id: string; permissions:string; token:string|null; user_token:string|null; validation:string}>();
   if (existing && existing.brand_id !== brandId) throw new HttpError(409, "This account is already connected to another SenderDeck brand. Use its original workspace or sign-in to manage it. The existing connection has been preserved.");
   const tokenInfo = await inspectToken(env, asset.token);
+  const publishScope = provider==="facebook" ? "pages_manage_posts" : provider==="instagram" ? "instagram_content_publish" : null;
+  const history=provider==="facebook" && existing ? json<{pageScopeHistory?:{at:number;user:boolean;page:boolean}[]}>(existing.validation).pageScopeHistory : undefined;
+  const protectedPage=provider==="facebook" && existing && json<{pagePublishingProtected?:boolean}>(existing.validation).pagePublishingProtected;
+  const protectPublishing=existing && publishScope && (protectedPage || JSON.parse(existing.permissions).includes(publishScope));
+  if(protectPublishing && publishScope
+      && (provider==="facebook" ? !hasPagePublishing(grant,assetId)||!hasPagePublishing(tokenInfo,assetId)
+        : !grant.permissions.includes(publishScope)||!tokenInfo.permissions.includes(publishScope))) {
+    throw new HttpError(409,"This login would drop publishing access. Use Publishing access to reconnect. Existing connection preserved.");
+  }
   const account: SocialAccount = { id: existing?.id || id(), brand_id: brandId, provider: asset.provider, asset_id: assetId, parent_id: asset.parentId,
     provider_user_id: grant.providerUserId, name: asset.name, token: await encrypt(asset.token, env.TOKEN_ENCRYPTION_KEY), user_token: await encrypt(grant.userToken, env.TOKEN_ENCRYPTION_KEY),
-    expires_at: tokenInfo.expiresAt || grant.expiresAt, permissions: JSON.stringify(grant.permissions), status: "pending_validation", validation: JSON.stringify({ tasks: asset.tasks, ...(provider === "whatsapp" && coexistenceReconnect ? {coexistenceReconnect:true} : {}) }),
+    expires_at: tokenInfo.expiresAt || grant.expiresAt, permissions: JSON.stringify(grant.permissions), status: "pending_validation", validation: JSON.stringify({ pageScopeHistory:history, tasks: asset.tasks, ...(provider === "whatsapp" && coexistenceReconnect ? {coexistenceReconnect:true} : {}) }),
     validated_at: null, monitoring: JSON.stringify({ enabled: false, intervalMinutes: 10 }), last_reconciled_at: null, created_at: Date.now() };
   const live = await validateConnection(env, account);
+  if (provider==="facebook") {
+    if (protectPublishing && !live.details.permissions.includes("pages_manage_posts"))
+      throw new HttpError(409,"Publishing access changed during login. Existing connection preserved.");
+    account.permissions=JSON.stringify(live.details.permissions);
+  }
+  if ("replacement" in live && live.replacement) account.token = live.replacement;
   account.validation = JSON.stringify(live.validation); account.status = live.status; account.validated_at = Date.now();
-  await env.DB.prepare(`INSERT INTO social_accounts (id, brand_id, provider, asset_id, parent_id, provider_user_id, name, token, user_token, expires_at, permissions, status, validation, validated_at, monitoring, created_at)
+  const savedAsset = await env.DB.prepare(`INSERT INTO social_accounts (id, brand_id, provider, asset_id, parent_id, provider_user_id, name, token, user_token, expires_at, permissions, status, validation, validated_at, monitoring, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(provider, asset_id) DO UPDATE SET provider_user_id=excluded.provider_user_id, name=excluded.name, token=excluded.token, user_token=excluded.user_token, expires_at=excluded.expires_at, permissions=excluded.permissions, status=excluded.status, validation=excluded.validation, validated_at=excluded.validated_at WHERE social_accounts.brand_id=excluded.brand_id`)
-    .bind(account.id, brandId, provider, assetId, account.parent_id, account.provider_user_id, account.name, account.token, account.user_token, account.expires_at, account.permissions, account.status, account.validation, account.validated_at, account.monitoring, account.created_at).run();
+    ON CONFLICT(provider, asset_id) DO UPDATE SET provider_user_id=excluded.provider_user_id, name=excluded.name, token=excluded.token, user_token=excluded.user_token, expires_at=excluded.expires_at, permissions=excluded.permissions, status=excluded.status, validation=excluded.validation, validated_at=excluded.validated_at WHERE social_accounts.brand_id=excluded.brand_id
+      AND social_accounts.id=excluded.id AND social_accounts.token IS ? AND social_accounts.user_token IS ? AND social_accounts.permissions IS ?`)
+    .bind(account.id, brandId, provider, assetId, account.parent_id, account.provider_user_id, account.name, account.token, account.user_token, account.expires_at, account.permissions, account.status, account.validation, account.validated_at, account.monitoring, account.created_at, existing?.token??null, existing?.user_token??null, existing?.permissions??null).run();
+  if(savedAsset.meta?.changes===0)throw new HttpError(409,"Connection changed during login. Reload before trying again.");
   const persisted = await env.DB.prepare("SELECT id,brand_id FROM social_accounts WHERE provider=? AND asset_id=?").bind(provider, assetId).first<{id:string;brand_id:string}>();
   if (!persisted || persisted.brand_id !== brandId || persisted.id !== account.id) throw new HttpError(409, "The asset was assigned elsewhere during connection. Reload before continuing.");
   await audit(env, brandId, user, "account_connected", account.id);

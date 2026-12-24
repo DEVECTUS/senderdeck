@@ -1,12 +1,35 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadAccountOverview } from "../app/account-overview-data";
+import { discoverInbox } from "../app/inbox/inbox-data";
+
+test("twenty brands take two directory requests for Connections and one for inbox",async()=>{
+  const brands=Array.from({length:20},(_,i)=>({id:String(i),name:"Brand "+i,customer_id:"c"}));
+  let calls=0;
+  const request:typeof fetch=async(url,init)=>{
+    calls++;
+    if(url==="/api/accounts?view=summary")return Response.json({accounts:[{id:"mail",provider:"google"}]});
+    assert.equal(JSON.parse(String(init?.body)).args.directory,true);
+    return Response.json({customers:[],brands,directory:{
+      "0":[{provider:"email",asset_id:"mail",id:"link"}],
+      "19":[{provider:"instagram",name:"Test",id:"ig"}],
+    }});
+  };
+  const signal=new AbortController().signal;
+  const overview=await loadAccountOverview(signal,request);
+  assert.equal(calls,2);
+  assert.equal(overview.emails[0].brand?.id,"0");
+  assert.equal(overview.accounts[0].brand.id,"19");
+  const inbox=await discoverInbox(signal,request);
+  assert.equal(calls,3);
+  assert.deepEqual(inbox.accounts.map(a=>a.id),["ig"]);
+});
 
 test("overview reads only authorised brands and avoids counting linked mailboxes twice", async () => {
   const actions: string[] = [];
   const request = (async (url: string, init: RequestInit) => {
     assert.equal(init.cache, "no-store");
-    if (url === "/api/accounts") return Response.json({ accounts: [{ id: "mail", provider: "microsoft", email: "owner@example.test" }] });
+    if (url === "/api/accounts?view=summary") return Response.json({ accounts: [{ id: "mail", provider: "microsoft", email: "owner@example.test" }] });
     const { action, args } = JSON.parse(String(init.body)); actions.push(action);
     if (action === "social_workspace_list") return Response.json({ customers: [], brands: [{ id: "allowed", name: "Example brand", customer_id: "customer" }] });
     assert.equal(action, "social_account_list"); assert.deepEqual(args, { brandId: "allowed" });
@@ -23,7 +46,7 @@ test("overview reads only authorised brands and avoids counting linked mailboxes
 
 test("overview preserves successful connections and reports partial failures without a false zero", async () => {
   const request = (async (url: string, init: RequestInit) => {
-    if (url === "/api/accounts") return new Response(null, { status: 401 });
+    if (url === "/api/accounts?view=summary") return new Response(null, { status: 401 });
     const { action, args } = JSON.parse(String(init.body));
     if (action === "social_workspace_list") return Response.json({ customers: [], brands: [{ id: "good", name: "Good brand" }, { id: "failed", name: "Unavailable brand" }] });
     if (args.brandId === "failed") return new Response(null, { status: 503 });
@@ -41,7 +64,7 @@ test("out-of-order brand responses retain their own identity and validation evid
   let release!: (response:Response)=>void;
   const slow=new Promise<Response>(resolve=>{release=resolve;});
   const request=(async(url:string,init:RequestInit)=>{
-    if(url==="/api/accounts")return Response.json({accounts:[]});
+    if(url==="/api/accounts?view=summary")return Response.json({accounts:[]});
     const {action,args}=JSON.parse(String(init.body));
     if(action==="social_workspace_list")return Response.json({customers:[],brands:[{id:"old",name:"Old checks"},{id:"new",name:"New checks"}]});
     if(args.brandId==="old")return slow;

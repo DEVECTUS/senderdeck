@@ -1,7 +1,7 @@
 export type EmailConnection = { brand?: OverviewBrand; linkId?: string; id: string; provider: string; email: string; label: string; paused?: boolean; senderIdentities?: { email: string; isPrimary: boolean }[]; senderDiscoveryError?: string };
 export type OverviewBrand = { role?: string; id: string; name: string; customer_id: string };
-export type SocialConnection = { id: string; provider: string; name: string; asset_id: string; status: string; paused?: number; expires_at?: number | null; capabilities: { messages?: string; comments?: string; needsValidation?: boolean; lastValidatedAt?: number | null; validationState?: string; validationFreshUntil?: number | null; messageBlockers?: string[] }; brand: OverviewBrand };
-export type OverviewWorkspace = { customers: { role?: string; id: string; name: string }[]; brands: OverviewBrand[] };
+export type SocialConnection = { checking?: boolean; checkFailed?: boolean; id: string; provider: string; name: string; asset_id: string; status: string; paused?: number; expires_at?: number | null; capabilities: { messages?: string; comments?: string; needsValidation?: boolean; lastValidatedAt?: number | null; validationState?: string; validationFreshUntil?: number | null; messageCheck?: string; messageBlockers?: string[] }; brand: OverviewBrand };
+export type OverviewWorkspace = { tiktokConfigured?: boolean; customers: { role?: string; id: string; name: string }[]; brands: OverviewBrand[] };
 
 // Read through the existing authenticated APIs; never infer or widen account scope.
 export async function loadAccountOverview(signal: AbortSignal, request: typeof fetch = fetch): Promise<{ emails: EmailConnection[]; accounts: SocialConnection[]; workspace: OverviewWorkspace | null; emailAvailable: boolean; socialComplete: boolean; errors: string[]; failedBrandIds: string[] }> {
@@ -18,7 +18,7 @@ export async function loadAccountOverview(signal: AbortSignal, request: typeof f
   await Promise.all([
     (async () => {
       try {
-        const response = await request("/api/accounts", { cache: "no-store", signal });
+        const response = await request("/api/accounts?view=summary", { cache: "no-store", signal });
         if (!response.ok) throw new Error();
         emails = (await response.json()).accounts;
         emailAvailable = true;
@@ -26,13 +26,15 @@ export async function loadAccountOverview(signal: AbortSignal, request: typeof f
     })(),
     (async () => {
       try {
-        const result = await social<OverviewWorkspace>("social_workspace_list", {});
+        type Row = Omit<SocialConnection, "brand">;
+        const result = await social<OverviewWorkspace & {directory?: Record<string, Row[]>}>("social_workspace_list", {directory:true});
         workspace = result;
         // Bound concurrency for large workspaces and stop work on navigation.
         for (let i = 0; i < result.brands.length && !signal.aborted; i += 4) {
           await Promise.all(result.brands.slice(i, i + 4).map(async brand => {
             try {
-              const data = await social<{ accounts: Omit<SocialConnection, "brand">[] }>("social_account_list", { brandId: brand.id });
+              const data = result.directory ? { accounts: result.directory[brand.id] ?? [] }
+                : await social<{ accounts: Row[] }>("social_account_list", { brandId: brand.id });
               for (const row of data.accounts) {
                 if (row.provider === "email") links.set(row.asset_id, {brand, linkId:row.id});
               }

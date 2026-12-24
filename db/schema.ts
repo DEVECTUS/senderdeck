@@ -292,11 +292,11 @@ export const socialPublishMediaChunks = sqliteTable("social_publish_media_chunks
 }, t => [uniqueIndex("social_publish_chunk_unique").on(t.mediaId,t.ordinal)]);
 export const socialPublishItems = sqliteTable("social_publish_items", {
   id: text("id").primaryKey(), brandId: text("brand_id").notNull().references(() => socialBrands.id, {onDelete:"cascade"}),
-  contentKey: text("content_key").notNull(), topicDate: text("topic_date").notNull(), revision: integer("revision").notNull(),
+  contentKey: text("content_key").notNull(), topicDate: text("topic_date").notNull(), slot: integer("slot").notNull().default(1), extraSlot: integer("extra_slot").notNull().default(0), videoHash: text("video_hash"), revision: integer("revision").notNull(),
   digest: text("digest").notNull(), writeToken: text("write_token"), encrypted: text("encrypted").notNull(), disposition: text("disposition").notNull(),
   policyRevision: integer("policy_revision").notNull(), userId: text("user_id").notNull(),
   createdAt: integer("created_at").notNull(), updatedAt: integer("updated_at").notNull(), expiresAt: integer("expires_at").notNull(),
-}, t => [uniqueIndex("social_publish_daily_topic_unique").on(t.brandId,t.topicDate),uniqueIndex("social_publish_content_key_unique").on(t.brandId,t.contentKey), index("social_publish_item_expiry_idx").on(t.expiresAt)]);
+}, t => [uniqueIndex("social_publish_daily_video_unique").on(t.brandId,t.topicDate,t.videoHash),uniqueIndex("social_publish_daily_topic_unique").on(t.brandId,t.topicDate,t.slot,t.extraSlot),uniqueIndex("social_publish_content_key_unique").on(t.brandId,t.contentKey), index("social_publish_item_expiry_idx").on(t.expiresAt)]);
 export const socialPublishDeliveries = sqliteTable("social_publish_deliveries", {
   id: text("id").primaryKey(), itemId: text("item_id").notNull().references(() => socialPublishItems.id, {onDelete:"cascade"}),
   accountId: text("account_id").references(() => socialAccounts.id, {onDelete:"set null"}), channel: text("channel").notNull(),

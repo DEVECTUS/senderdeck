@@ -32,18 +32,19 @@ test("TikTok routes require brand-owner sign-in before setup",async()=>{
 import { fixture } from "./publishing-fixture";
 test("TikTok consent binds the brand, user, browser and one-use callback",async t=>{
   const {env,brandId,sql}=await fixture(t);
-  Object.assign(env,{ALLOW_DEV_AUTH:"true",TIKTOK_APP_ID:"app",TIKTOK_APP_SECRET:"secret",TIKTOK_ACCOUNT_AUTH_URL:"https://www.tiktok.com/v2/auth/authorize/?client_key=app"});
+  const scope="user.info.basic,user.info.username,video.list,comment.list";
+  Object.assign(env,{ALLOW_DEV_AUTH:"true",TIKTOK_APP_ID:"app",TIKTOK_APP_SECRET:"secret",TIKTOK_ACCOUNT_AUTH_URL:"https://www.tiktok.com/v2/auth/authorize/?client_key=app&response_type=code&redirect_uri=https://senderdeck.test/oauth/social/tiktok/callback&scope="+scope});
   const request=(path:string,cookie="")=>new Request("https://senderdeck.test"+path,{headers:{"x-dev-user-email":"alice",cookie}});
   const start=await tiktokOAuth(request("/oauth/social/tiktok/start?brand="+brandId),env);
   const auth=new URL(start!.headers.get("location")!);
   const cookie=start!.headers.get("set-cookie")!.split(";")[0];
-  const path="/oauth/social/tiktok/callback?auth_code=example&state="+auth.searchParams.get("state");
+  const path="/oauth/social/tiktok/callback?code=example&state="+auth.searchParams.get("state");
   const inspect=async(cookie:string)=>new URL((await tiktokOAuth(request(path,cookie),env))!.headers.get("location")!).searchParams.get("connection");
   assert.equal(await inspect(""),"expired");
   t.mock.method(globalThis,"fetch",async(input:RequestInfo|URL)=>{
     const url=new URL(String(input));
     assert.equal(url.origin,"https://business-api.tiktok.com");
-    if(url.pathname.endsWith("/token/"))return Response.json({access_token:"test-token",open_id:"owned",expires_in:3600,scope:"test"});
+    if(url.pathname.endsWith("/token/"))return Response.json({access_token:"test-token",open_id:"owned",expires_in:3600,scope});
     assert.equal(url.pathname,"/open_api/v1.3/business/get/");
     return Response.json({code:0,data:{username:"sample"}});
   });
@@ -52,4 +53,17 @@ test("TikTok consent binds the brand, user, browser and one-use callback",async 
   const row=sql.prepare("SELECT * FROM social_accounts WHERE provider='tiktok'").get()!;
   assert.equal(row.brand_id,brandId);
   assert.notEqual(row.token,"test-token");
+});
+
+test("TikTok partial consent cannot create a connected account",async t=>{
+  const {env,brandId,sql}=await fixture(t);
+  Object.assign(env,{ALLOW_DEV_AUTH:"true",TIKTOK_APP_ID:"app",TIKTOK_APP_SECRET:"secret",TIKTOK_ACCOUNT_AUTH_URL:"https://www.tiktok.com/v2/auth/authorize?client_key=app&response_type=code&redirect_uri=https://senderdeck.test/oauth/social/tiktok/callback&scope=user.info.basic,user.info.username,video.list,comment.list"});
+  const request=(path:string,cookie="")=>new Request("https://senderdeck.test"+path,{headers:{"x-dev-user-email":"alice",cookie}});
+  const start=(await tiktokOAuth(request("/oauth/social/tiktok/start?brand="+brandId),env))!;
+  const state=new URL(start.headers.get("location")!).searchParams.get("state");
+  const cookie=start.headers.get("set-cookie")!.split(";")[0];
+  t.mock.method(globalThis,"fetch",async()=>Response.json({code:0,data:{access_token:"test-token",open_id:"owned",expires_in:3600,scope:"user.info.basic,user.info.username,video.list"}}));
+  const result=await tiktokOAuth(request("/oauth/social/tiktok/callback?code=example&state="+state,cookie),env);
+  assert.equal(new URL(result!.headers.get("location")!).searchParams.get("connection"),"permissions");
+  assert.equal(sql.prepare("SELECT id FROM social_accounts WHERE provider='tiktok'").get(),undefined);
 });

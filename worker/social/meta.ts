@@ -1,6 +1,7 @@
 import { activeWhatsAppTestScope, whatsAppTestAccountAllowed, productionSocialSendingEnabled } from "./whatsapp-test-sending";
 import { tiktokComments,tiktokInbox } from "./tiktok";
-import { validateYoutube, youtubeHistory, youtubeScope } from "./youtube";
+import { youtubeReply } from "./youtube-video";
+import { canManage, validateYoutube, youtubeHistory, youtubeScope } from "./youtube";
 import { validateWhatsApp, whatsappHistory, sendWhatsApp } from "./whatsapp";
 import { HttpError } from "../auth";
 import { decrypt, encrypt } from "../crypto";
@@ -14,7 +15,7 @@ type GraphObject = Record<string, unknown>;
 export interface ReadBudget { deadline: number; remaining: number }
 class ReadLimit extends Error {}
 const readBudget = (): ReadBudget => ({ deadline: Date.now() + 20000, remaining: 20 });
-export interface ReadOptions { cursor?: string; limit?: number; source?: "feed" | "ads" | "ad_creatives" }
+export interface ReadOptions { compact?:boolean; cursor?: string; limit?: number; source?: "feed" | "ads" | "ad_creatives" }
 interface Continuation { account: string; scope: string; expires: number; paths: Array<{ path: string; depth: number }> }
 async function resume(env: Env, account: SocialAccount, scope: string, cursor?: string) {
   if (!cursor) return null;
@@ -35,15 +36,15 @@ async function continuation(env: Env, account: SocialAccount, scope: string, pat
   return encrypt(JSON.stringify({ account: account.id, scope, expires: Date.now() + lifetimeMs, paths: clean }), env.TOKEN_ENCRYPTION_KEY);
 }
 export class MetaProviderError extends HttpError {
-  constructor(status:number,message:string,public providerStatus:number,public providerCode:number|null,public providerReason:string|null=null){super(status,message);}
+  constructor(status:number,message:string,public providerStatus:number,public providerCode:number|null,public providerReason:string|null=null,public subcode?:number){super(status,message);}
 }
 class HistoryProbeError extends HttpError {
   constructor(public reason: string, public unverified = false) { super(unverified ? 409 : 502, "History access was not verified."); }
 }
-type HistoryProbe = { state: "verified" | "unverified" | "failed"; stage: string; reason: string; httpStatus?: number; providerCode?: number | null };
+type HistoryProbe = { state: "verified" | "unverified" | "failed"; stage: string; reason: string; httpStatus?: number; providerCode?: number | null; subcode?:number };
 export interface Candidate { provider: "facebook" | "instagram"; assetId: string; parentId: string; name: string; token: string; tasks: string[]; discoverySource?:"accounts"|"granular_target" }
 export interface DiscoveryDiagnostics { returnedPages:number; eligibleAssets:number; pagesWithoutCredentials:number; grantedScopes:string[]; granularTargets:Array<{scope:string;ids:string[]}>; businessManagementGranted:boolean; directResolved:number; directUnresolved:number; directFailures:Array<{id:string;status:number|null;providerCode:number|null;reason:string}>; findings:string[] }
-export interface MetaGrant { candidates: Candidate[]; permissions: string[]; providerUserId: string; expiresAt: number | null; userToken: string; diagnostics?:DiscoveryDiagnostics }
+export interface MetaGrant { granularTargets?:DiscoveryDiagnostics["granularTargets"]; candidates: Candidate[]; permissions: string[]; providerUserId: string; expiresAt: number | null; userToken: string; diagnostics?:DiscoveryDiagnostics }
 export function platformStatus(env: Env) {
   const missing = [!env.META_APP_ID && "META_APP_ID", !env.META_APP_SECRET && "META_APP_SECRET", !env.META_LOGIN_CONFIG_ID && "META_LOGIN_CONFIG_ID", !env.SOCIAL_PUBLIC_ORIGIN && "SOCIAL_PUBLIC_ORIGIN"].filter(Boolean);
   const tier = env.META_ACCESS_TIER === "advanced" ? "advanced" : "development";
@@ -78,13 +79,26 @@ export async function graph(token: string, path: string, params: Record<string, 
   if (response.status >= 300 && response.status < 400) throw new HttpError(502, "Meta returned an unexpected redirect. The request was not followed.");
   const data = await response.json().catch(() => ({})) as GraphObject;
   if (!response.ok || data.error) {
-    const error = data.error as { code?: number;message?:unknown } | undefined;
+    const error = data.error as { code?: number;error_subcode?:number;message?:unknown } | undefined;
     const status = error?.code === 190 ? 401 : response.status === 429 || [4, 17, 32, 613, 80000, 80003, 80004, 80014].includes(error?.code || 0) ? 429 : 502;
     const missing=typeof error?.message==="string"?error.message.match(/nonexisting field \(([a-z_]{1,40})\)/i)?.[1]:undefined;
     const field=missing&&params.fields?.split(/[^a-z_]+/).includes(missing)?missing:null;
-    const reason=field?`unsupported_field:${field}`:null;
+    // Do not persist provider text, which can contain credentials and identifiers.
+    const text = typeof error?.message === "string" ? error.message : "";
+    const reason=field?`unsupported_field:${field}`:error?.code !== 190 ? null :
+      /allow access|access to messages|message control|connected tools|messaging access/i.test(text) ? "message_access_settings" :
+      /password/i.test(text) ? "password_changed" :
+      /expired/i.test(text) ? "session_expired" :
+      /invalidated/i.test(text) ? "session_invalidated" :
+      /has not authorized|has not authorised/i.test(text) ? "app_not_authorized" :
+      /page access token/i.test(text) ? "page_token_required" :
+      /cannot parse|malformed/i.test(text) ? "invalid_token_format" :
+      /linked|not connected/i.test(text) ? "asset_link" :
+      /permission/i.test(text) ? "permission_required" :
+      /instagram/i.test(text) ? "instagram_authorization" :
+      /invalid oauth/i.test(text) ? "invalid_oauth" : "token_rejected";
     const summary=status===401?"Meta authorisation expired or was revoked. Reconnect the account.":status===429?"Meta rate limit reached; coverage is incomplete.":field?`Meta rejected requested field ${field}.`:"Meta denied the operation or returned an unavailable object. Check permissions and asset access.";
-    throw new MetaProviderError(status,`${summary} HTTP ${response.status}; Graph error ${typeof error?.code==="number"?error.code:"not supplied"}.`,response.status,typeof error?.code==="number"?error.code:null,reason);
+    throw new MetaProviderError(status,`${summary} HTTP ${response.status}; Graph error ${typeof error?.code==="number"?error.code:"not supplied"}.`,response.status,typeof error?.code==="number"?error.code:null,reason,Number.isSafeInteger(error?.error_subcode)?error?.error_subcode:undefined);
   }
   return data;
 }
@@ -110,10 +124,14 @@ export async function inspectToken(env: Env, token: string, budget?: ReadBudget)
   const expiries = [data.expires_at, data.data_access_expires_at].filter((n): n is number => typeof n === "number" && n > 0);
   const expiresAt = expiries.length ? Math.min(...expiries) * 1000 : null;
   if (expiresAt && expiresAt <= Date.now()) throw new HttpError(403, "Meta authorisation has expired.");
-  const granularTargets=(data.granular_scopes||[]).filter(item=>typeof item.scope === "string"&&/^[a-z_]{1,80}$/.test(item.scope)).slice(0,30).map(item=>({scope:String(item.scope),ids:Array.isArray(item.target_ids)?item.target_ids.filter((id):id is string=>typeof id==="string"&&/^\d{1,32}$/.test(id)).slice(0,200):[]}));
+  const granularTargets=(data.granular_scopes||[]).filter(item=>typeof item.scope === "string"&&/^[a-z_]{1,80}$/.test(item.scope)).map(item=>({scope:String(item.scope),ids:Array.isArray(item.target_ids)?item.target_ids.filter((id):id is string=>typeof id==="string"&&/^\d{1,32}$/.test(id)):[]}));
   return { permissions: data.scopes || [], providerUserId: data.user_id, expiresAt, granularTargets };
 }
-export async function discover(env: Env, token: string): Promise<MetaGrant> {
+export function hasPagePublishing(grant:{permissions:string[];granularTargets?:DiscoveryDiagnostics["granularTargets"]},pageId:string) {
+   const targets=grant.granularTargets?.filter(t=>t.scope==="pages_manage_posts").flatMap(t=>t.ids) ?? [];
+   return grant.permissions.includes("pages_manage_posts") && (!targets.length || targets.includes(pageId));
+ }
+ export async function discover(env: Env, token: string): Promise<MetaGrant> {
   const details = await inspectToken(env, token);
   const result = await graphPages(token, "me/accounts", { fields: "id,name,access_token,tasks,instagram_business_account{id,username}" });
   if (!result.coverage.complete) throw new HttpError(409, "Asset discovery is incomplete. Retry before selecting an account.");
@@ -121,7 +139,7 @@ export async function discover(env: Env, token: string): Promise<MetaGrant> {
   // Only Meta's introspected Page targets may seed direct lookups. No caller-
   // supplied IDs, business IDs, Instagram IDs or assumed Page tasks are used.
   const pages=result.rows.filter(page=>!pageTargets.length||pageTargets.includes(String(page.id)));
-  const missingTargets=pageTargets.filter(id=>!pages.some(page=>page.id===id&&typeof page.access_token==="string"));
+  const missingTargets=pageTargets.filter(id=>!pages.some(page=>page.id===id&&typeof page.access_token==="string"&&page.access_token.length>0));
   if (missingTargets.length>20) throw new HttpError(409,"Asset discovery exceeded the verified target lookup budget. Select fewer assets and authorise again.");
   let directResolved=0,directUnresolved=0;
   const directFailures:DiscoveryDiagnostics["directFailures"]=[];
@@ -140,7 +158,7 @@ export async function discover(env: Env, token: string): Promise<MetaGrant> {
   }
   const candidates: Candidate[] = [];
   for (const page of pages) {
-    if (typeof page.id !== "string" || typeof page.access_token !== "string") continue;
+    if (typeof page.id !== "string" || typeof page.access_token !== "string" || !page.access_token) continue;
     const base = { parentId: page.id, token: page.access_token, tasks: Array.isArray(page.tasks) ? page.tasks as string[] : [],discoverySource:page._direct?"granular_target" as const:"accounts" as const };
     candidates.push({ ...base, provider: "facebook", assetId: page.id, name: String(page.name || page.id) });
     const ig = page.instagram_business_account as { id?: string; username?: string } | undefined;
@@ -160,7 +178,7 @@ export async function discover(env: Env, token: string): Promise<MetaGrant> {
 }
 export function capabilities(env: Env, account: SocialAccount) {
   const scopes = json<string[]>(account.permissions);
-  const v = json<{ reads?: Record<string, boolean>; tasks?: string[]; webhook?: boolean;historyProbeVersion?:number }>(account.validation);
+  const v = json<{ probes?: {messages?: {state:string;reason:string;httpStatus?:number;subcode?:number}}; reads?: Record<string, boolean>; tasks?: string[]; webhook?: boolean;historyProbeVersion?:number }>(account.validation);
   const checkedAt = Date.now();
   const validationState = account.expires_at && account.expires_at <= checkedAt ? "token_expired"
     : account.status === "revoked" ? "revoked"
@@ -173,7 +191,7 @@ export function capabilities(env: Env, account: SocialAccount) {
   const live = validationState === "current" && account.status === "connected";
   const has = (...required: string[]) => required.every(s => scopes.includes(s));
   if (account.provider === "tiktok") return { messages:"unavailable", comments:live && v.reads?.comments ? "available" : "unverified", mentions:"unavailable",messageBlockers:["TikTok messages unavailable"],sendMessages:false,replyComments:false,webhook:false,generalCustomerAccess:false,lastValidatedAt:account.validated_at,needsValidation:!live,validationState,validationFreshUntil,pageMessaging:undefined };
-  if (account.provider === "youtube") return { messages: "unavailable", comments: live && !!v.reads?.comments && has(youtubeScope) ? "available" : "unavailable", mentions: "unavailable", messageBlockers: ["YouTube direct messages are not supported by this integration."], sendMessages: false, replyComments: false, webhook: false, generalCustomerAccess: false, lastValidatedAt: account.validated_at, needsValidation: !live, validationState, validationFreshUntil, pageMessaging: undefined };
+  if (account.provider === "youtube") return { messages: "unavailable", comments: live && !!v.reads?.comments && has(youtubeScope) ? "available" : "unavailable", mentions: "unavailable", messageBlockers: ["YouTube direct messages are not supported by this integration."], sendMessages: false, replyComments: canManage(account) && has(youtubeScope) && live && !!v.reads?.comments, youtubeManagement: canManage(account), webhook: false, generalCustomerAccess: false, lastValidatedAt: account.validated_at, needsValidation: !live, validationState, validationFreshUntil, pageMessaging: undefined };
   if (account.provider === "whatsapp") {
     const messages = live && !!v.reads?.messages && has("whatsapp_business_messaging", "whatsapp_business_management");
     const testOnly = !productionSocialSendingEnabled(env) && whatsAppTestAccountAllowed(env, account);
@@ -188,13 +206,20 @@ export function capabilities(env: Env, account: SocialAccount) {
   const sendGate = env.SOCIAL_SEND_ENABLED === "true" && env.META_ACCESS_TIER === "advanced";
   const requiredMessageScopes = fb ? ["pages_messaging", "pages_manage_metadata", "pages_read_engagement"] : ["instagram_basic", "instagram_manage_messages", "pages_manage_metadata"];
   const messageBlockers = [...(!meta ? ["provider_messaging_not_supported"] : []), ...(!live ? ["live_history_validation_required"] : []), ...(!v.reads?.messages ? ["message_history_unverified"] : []), ...(!messagingTask ? ["page_messaging_task_unverified"] : []), ...requiredMessageScopes.filter(scope => !has(scope)).map(scope => `missing_scope:${scope}`)];
-  return { messages: messages ? "available" : "unavailable", comments: comments ? "available" : "unavailable",
+  const probe = v.probes?.messages;
+  // A successful list with no sample proves neither a denial nor history access.
+  const messageCheck = account.provider==="instagram" && live && !messages && probe?.state==="failed" && probe.subcode===2534041 ? "disabled"
+    : meta && live && !messages && probe?.state === "failed" && probe.httpStatus === 403 ? "denied"
+    : meta && live && !messages && v.reads?.messageRoots && probe?.state === "unverified"
+      && ["no_sample_root", "no_sample_message"].includes(probe.reason)
+      && messageBlockers.length === 1 && messageBlockers[0] === "message_history_unverified" ? "no_sample" : undefined;
+  return { messageCheck, messages: messages ? "available" : "unavailable", comments: comments ? "available" : "unavailable",
     messageBlockers,
     mentions: "pending_live_validation", sendMessages: sendGate && messages, replyComments: sendGate && comments && commentTask && (!fb || has("pages_manage_engagement")),
     webhook: !!v.webhook, generalCustomerAccess: env.META_ACCESS_TIER === "advanced", lastValidatedAt: account.validated_at,
     needsValidation: !live, validationState, validationFreshUntil, pageMessaging: account.provider === "linkedin" ? "unavailable_requires_partner_access" : undefined };
 }
-export async function validateConnection(env: Env, account: SocialAccount) {
+export async function validateConnection(env: Env, account: SocialAccount, allowLinkedPage = false) {
   if (account.provider === "tiktok") {
     const page=await tiktokInbox(env,account,{limit:1});
     return {status:"connected",validation:{historyProbeVersion:2,reads:{comments:page.threads.length>0,messages:false} as Record<string,boolean>,tasks:[] as string[],probes:{} as Record<string,{state:"verified"|"unverified"|"failed";stage:string;reason:string}>,taskDiscovery:{source:"tiktok",state:"returned",reason:"owned_videos"},errors:[] as string[],webhook:false},details:{permissions:json<string[]>(account.permissions),expiresAt:account.expires_at}};
@@ -202,26 +227,71 @@ export async function validateConnection(env: Env, account: SocialAccount) {
   if (account.provider === "youtube") return validateYoutube(env, account);
   if (account.provider === "whatsapp") return validateWhatsApp(env, account);
   if (!account.token || !["facebook", "instagram"].includes(account.provider)) throw new HttpError(409, "This provider is pending authorisation.");
-  const token = await decrypt(account.token, env.TOKEN_ENCRYPTION_KEY);
-  const details = await inspectToken(env, token);
+  let token = await decrypt(account.token, env.TOKEN_ENCRYPTION_KEY);
   if (!account.user_token) throw new HttpError(409, "The granting identity needs to reconnect this asset.");
-  const userToken = await decrypt(account.user_token, env.TOKEN_ENCRYPTION_KEY);
-  const granting = await inspectToken(env, userToken);
+  let userToken = await decrypt(account.user_token, env.TOKEN_ENCRYPTION_KEY);
+  let granting:Awaited<ReturnType<typeof inspectToken>>;
+  let linkedPage: {id:string;user_token:string} | null = null;
+  try { granting = await inspectToken(env, userToken); }
+  catch (error) {
+    // Only an admin's explicit access recheck can recover an existing grant.
+    if (!allowLinkedPage || account.provider !== "instagram" || !account.parent_id || !account.provider_user_id ||
+      !(error instanceof HttpError) || ![401,403].includes(error.status)) throw error;
+    linkedPage = await env.DB.prepare(`SELECT id,user_token FROM social_accounts WHERE brand_id=? AND provider='facebook'
+      AND asset_id=? AND provider_user_id=? AND paused=0 AND status='connected' AND user_token IS NOT NULL`)
+      .bind(account.brand_id,account.parent_id,account.provider_user_id).first<{id:string;user_token:string}>();
+    if (!linkedPage) throw error;
+    userToken = await decrypt(linkedPage.user_token,env.TOKEN_ENCRYPTION_KEY);
+    granting = await inspectToken(env,userToken);
+  }
   if (granting.providerUserId !== account.provider_user_id) throw new HttpError(403, "The granting identity no longer matches this account.");
   const current = await discover(env,userToken);
   const selected = current.candidates.find(asset=>asset.provider===account.provider&&asset.assetId===account.asset_id&&asset.parentId===(account.parent_id||account.asset_id));
   if (!selected) throw new HttpError(403, "This asset is no longer verified for the granting identity.");
+  if (linkedPage) {
+    if (current.providerUserId !== account.provider_user_id || !current.permissions.includes("instagram_basic")) {
+      throw new HttpError(403,"The linked Page could not verify this Instagram account.");
+    }
+    token = selected.token;
+  }
   const tasks = selected.tasks;
-  const asset = await graph(token, account.asset_id, { fields: account.provider === "facebook" ? "id,name" : "id,username" });
-  if (asset.id !== account.asset_id) throw new HttpError(403, "The selected business asset was not verified.");
+  async function verifyAsset(candidate:string) {
+    const info = await inspectToken(env, candidate);
+    const asset = await graph(candidate, account.asset_id, { fields: account.provider === "facebook" ? "id,name" : "id,username" });
+    if (asset.id !== account.asset_id) throw new HttpError(403, "The selected business asset was not verified.");
+    return info;
+  }
+  const instagram = account.provider === "instagram";
+  let recovery = linkedPage ? "linked_page_refreshed" : instagram && selected.token === token ? "same_page_token" : "not_needed";
+  let details: Awaited<ReturnType<typeof inspectToken>>;
+  try { details = await verifyAsset(token); }
+  catch (error) {
+    if (!instagram || selected.token === token || !(error instanceof HttpError) || ![401,403].includes(error.status)) throw error;
+    details = await verifyAsset(selected.token);
+    token = selected.token;
+    recovery = "asset_refreshed";
+  }
   const reads: Record<string, boolean> = {}; const errors: string[] = [];
   const probes: Record<string, HistoryProbe> = {};
   for (const kind of ["messages", "comments"]) {
     let stage = "roots";
     try {
       const path = kind === "messages" ? `${account.parent_id || account.asset_id}/conversations` : `${account.asset_id}/${account.provider === "facebook" ? "feed" : "media"}`;
-      const readToken = kind === "comments" && account.provider === "instagram" && account.user_token ? await decrypt(account.user_token, env.TOKEN_ENCRYPTION_KEY) : token;
-      const roots=await graph(readToken, path, kind === "messages" ? { platform: account.provider === "facebook" ? "messenger" : "instagram", limit: "1" } : { limit: "1",fields:"id" });
+      const readToken = kind === "comments" && instagram ? userToken : token;
+      const readRoots = (credential:string) => graph(credential, path, kind === "messages" ? { platform: account.provider === "facebook" ? "messenger" : "instagram", limit: "1" } : { limit: "1",fields:"id" });
+      let roots:GraphObject;
+      try { roots = await readRoots(readToken); }
+      catch (error) {
+        if (!instagram || kind !== "messages" || !(error instanceof MetaProviderError) || error.providerCode !== 190 || selected.token === token) throw error;
+        recovery = "fresh_page_token_failed";
+        const fresh = await verifyAsset(selected.token);
+        roots = await readRoots(selected.token);
+        if (Array.isArray(roots.data)) {
+          token = selected.token;
+          details = fresh;
+          recovery = "messages_refreshed";
+        }
+      }
       if(!Array.isArray(roots.data))throw new HistoryProbeError("unexpected_root_collection");
       reads[kind==="messages"?"messageRoots":"commentRoots"]=true;
       const first=roots.data.find((row:unknown)=>row&&typeof row==="object"&&typeof (row as GraphObject).id==="string") as GraphObject|undefined;
@@ -256,11 +326,12 @@ export async function validateConnection(env: Env, account: SocialAccount) {
     } catch(error) {
       reads[kind] = false;
       const reason = error instanceof HistoryProbeError ? error.reason : error instanceof MetaProviderError ? error.providerReason || "provider_error" : error instanceof HttpError ? "transport_or_response_failure" : "unexpected_probe_failure";
-      probes[kind] = { state: error instanceof HistoryProbeError && error.unverified ? "unverified" : "failed", stage, reason, ...(error instanceof MetaProviderError ? { httpStatus: error.providerStatus, providerCode: error.providerCode } : {}) };
+      probes[kind] = { state: error instanceof HistoryProbeError && error.unverified ? "unverified" : "failed", stage, reason, ...(error instanceof MetaProviderError ? { httpStatus: error.providerStatus, providerCode: error.providerCode, ...(error.subcode !== undefined ? {subcode:error.subcode} : {}) } : {}) };
+      if (kind === "messages" && error instanceof HistoryProbeError && error.unverified) continue;
       errors.push(`${kind}_history_probe_failed${error instanceof MetaProviderError?`:http_${error.providerStatus}:graph_${error.providerCode??"unknown"}:${error.providerReason||"provider_denied"}`:`:${reason}`}`);
     }
   }
-  const previous = json<{ tasks?: string[]; webhook?: boolean }>(account.validation);
+  const previous = json<{ tasks?: string[]; webhook?: boolean; pagePublishingProtected?:boolean; pageScopeHistory?:{at:number;user:boolean;page:boolean}[] }>(account.validation);
   let webhook = false;
   try {
     if (account.provider === "facebook") {
@@ -278,7 +349,25 @@ export async function validateConnection(env: Env, account: SocialAccount) {
     }
   } catch { errors.push("webhook_subscription_unverified"); }
   const advertisingScopes = json<{advertisingAccount?:unknown}>(account.validation).advertisingAccount ? granting.permissions.filter(scope => scope === "ads_read" || scope === "ads_management") : [];
-  return { token, details: { ...details, permissions: [...new Set([...details.permissions.filter(scope => granting.permissions.includes(scope)), ...advertisingScopes])] }, validation: { ...previous, historyProbeVersion:2, historyProbeScope:"one_returned_root_not_complete_native_history", taskDiscovery: { source: selected.discoverySource || "accounts", state: tasks.length ? "returned" : "unverified", reason: tasks.length ? "provider_returned_page_tasks" : "provider_did_not_return_page_tasks" }, tasks, reads, probes, errors, webhook }, status: reads.messages||reads.comments ? "connected" : "limited" };
+  if (linkedPage && !reads.comments && !reads.messages) throw new HttpError(409,"Linked Page could not verify Instagram access.");
+  const replacement = linkedPage || recovery === "messages_refreshed" || recovery === "asset_refreshed" ? await encrypt(token,env.TOKEN_ENCRYPTION_KEY) : undefined;
+  const allowed = new Set(json<string[]>(account.permissions));
+  const permissions = [...new Set([...details.permissions.filter(scope => granting.permissions.includes(scope)), ...advertisingScopes])];
+  if (account.provider==="facebook") {
+     const user=hasPagePublishing(granting,account.asset_id) && hasPagePublishing(current,account.asset_id);
+     const page=hasPagePublishing(details,account.asset_id);
+     if (!user || !page) {
+       const index=permissions.indexOf("pages_manage_posts");
+       if(index>=0) permissions.splice(index,1);
+     }
+     if (allowed.has("pages_manage_posts") || (user && page)) previous.pagePublishingProtected=true;
+     const history=previous.pageScopeHistory ?? [];
+     const last=history.at(-1);
+     if (!last || last.user!==user || last.page!==page)
+       previous.pageScopeHistory=[...history.slice(-9),{at:Date.now(),user,page}];
+   }
+   const linked = linkedPage ? {...linkedPage, replacement:await encrypt(userToken,env.TOKEN_ENCRYPTION_KEY)} : undefined;
+  return { token, replacement, linked, details: { ...details, permissions: linked ? permissions.filter(scope=>allowed.has(scope)) : permissions }, validation: { ...previous, ...(instagram ? {pageTokenCheck:recovery} : {}), historyProbeVersion:2, historyProbeScope:"one_returned_root_not_complete_native_history", taskDiscovery: { source: selected.discoverySource || "accounts", state: tasks.length ? "returned" : "unverified", reason: tasks.length ? "provider_returned_page_tasks" : "provider_did_not_return_page_tasks" }, tasks, reads, probes, errors, webhook }, status: reads.messages||reads.comments ? "connected" : "limited" };
 }
 export async function inbox(env: Env, account: SocialAccount, kind: "message" | "comment", options: ReadOptions = {}) {
   if (account.provider === "tiktok" || account.provider === "youtube") {
@@ -300,6 +389,16 @@ export async function inbox(env: Env, account: SocialAccount, kind: "message" | 
     if (source === "ad_creatives") {
       const mapped = await (await import("./advertising")).adCreativeRoots(env, account, limit, budget, resumed?.[0]);
       page = { data: mapped.roots }; creativeGaps = mapped.gaps; creativeNext = mapped.next;
+    } else if(options.compact && kind==="comment" && source==="feed" && !resumed) {
+      const facebook=account.provider==="facebook";
+      const fields=facebook?"id,message,created_time,permalink_url":"id,caption,timestamp,permalink";
+      const edge=facebook?"comments.order(reverse_chronological)":"ordered_comments";
+      try {
+        page=await graph(token,path,{fields:`${fields},${edge}.limit(5){${commentFields(account.provider)}}`,limit:String(limit)},"GET",budget);
+      } catch(error) {
+        if(!(error instanceof MetaProviderError)||error.status===401||error.status===429)throw error;
+        page=await graph(token,path,{fields,limit:String(limit)},"GET",budget);
+      }
     } else page = await graph(token, resumed?.[0]?.path || path, resumed ? options.limit === undefined ? {} : { limit: String(limit) } : kind === "message" ? { platform: account.provider === "facebook" ? "messenger" : "instagram", fields: "id,updated_time", limit: String(limit) } : { fields: account.provider === "facebook" ? "id,message,created_time,permalink_url" : "id,caption,timestamp,permalink", limit: String(limit) }, "GET", budget);
   }
   catch (error) {
@@ -327,7 +426,8 @@ export async function inbox(env: Env, account: SocialAccount, kind: "message" | 
     const preview: HistoryItem[] = []; let previewComplete = false; let previewError: string | null = null;
     if (kind === "comment") {
       try {
-        const comments = await graph(token, `${String(row.id)}/${account.provider === "instagram" ? "ordered_comments" : "comments"}`, { fields: commentFields(account.provider), limit: "5", ...(account.provider === "facebook" ? { order: "reverse_chronological" } : {}) }, "GET", budget);
+        const embedded=row[account.provider==="instagram"?"ordered_comments":"comments"] as GraphObject|undefined;
+        const comments = Array.isArray(embedded?.data) ? embedded! : await graph(token, `${String(row.id)}/${account.provider === "instagram" ? "ordered_comments" : "comments"}`, { fields: commentFields(account.provider), limit: "5", ...(account.provider === "facebook" ? { order: "reverse_chronological" } : {}) }, "GET", budget);
         if (!Array.isArray(comments.data)) throw new HttpError(502, "Meta returned an unexpected comment collection.");
         preview.push(...(comments.data as GraphObject[]).slice(0, 5).map(item));
         previewComplete = !(comments.paging as {next?:string})?.next;
@@ -449,7 +549,7 @@ export async function readHistory(env: Env, account: SocialAccount, thread: Thre
     ...(thread.kind !== "message" ? { nextCursor, ownership, replyAuthority, ownedMeaning: "Legacy reply-authority gate, not proof of post authorship. See ownership and replyAuthority; account/global send gates still apply." } : {}), coverage: { complete: gaps.length === 0, pages, gaps: [...new Set(gaps)], sourceUrl: thread.source_url } };
 }
 export async function sendReply(env: Env, account: SocialAccount, thread: Thread, text: string) {
-  if (account.provider === "youtube") throw new HttpError(409, "YouTube access is read-only. Reply in YouTube Studio.");
+  if (account.provider === "youtube") return youtubeReply(env,account,thread,text);
   if (account.provider === "whatsapp") return sendWhatsApp(env, account, thread, text);
   const token = await decrypt(account.token!, env.TOKEN_ENCRYPTION_KEY);
   if (thread.kind === "message") return graph(token, `${account.parent_id || account.asset_id}/messages`, { recipient: JSON.stringify({ id: thread.target }), messaging_type: "RESPONSE", message: JSON.stringify({ text }) }, "POST");

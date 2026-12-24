@@ -5,7 +5,7 @@ import LegalPage from "../LegalPage";
 export const metadata: Metadata = {
   ...publicPageMetadata("/privacy"),
   title: "Privacy | SenderDeck by DEVECTUS",
-  description: "How SenderDeck accesses, uses, protects, and deletes account and email data.",
+  description: "How SenderDeck accesses, uses, protects, and deletes email and social account data.",
 };
 
 export default function PrivacyPage() {
@@ -14,8 +14,16 @@ export default function PrivacyPage() {
       eyebrow="// Privacy statement"
       title="Privacy by design, not by promise."
       summary="This statement explains how SenderDeck handles connected email accounts and the optional customer and social conversation workspace."
-      updated="21 October 2026"
+      updated="17 December 2026"
     >
+<section id="google-data">
+        <h2>Google sign-in, Gmail and YouTube</h2>
+        <p>Google sign-in identifies you by account ID and email address. Connecting Gmail or YouTube requires separate consent. Gmail access lets you search and read mail, retrieve attachments, manage drafts and send a confirmed draft.</p>
+        <p>SenderDeck uses YouTube API Services to display your selected channel, videos, publishing status, comments and replies. Optional management access lets you upload and schedule videos and post approved replies. Google receives the video, metadata or reply you submit.</p>
+        <p>We store the channel identity, permissions and encrypted credentials for the connection. Brand members can access channel data according to their roles. When you use an AI client, the requested results may be shared with that client. See the retention and deletion steps below.</p>
+        <p>Disconnect in Connections or <a href="https://myaccount.google.com/connections">revoke access at Google</a>. Revoking Google access may affect other SenderDeck connections using that Google account. This leaves published content on YouTube.</p>
+        <p>See the <a href="https://policies.google.com/privacy">Google Privacy Policy</a> and the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including its Limited Use requirements.</p>
+      </section>
       <section><h2>Platform operator configuration</h2><p>The service operator may store the Meta app secret and a separate webhook verification token encrypted in SenderDeck. These are global service credentials, separate from customer workspaces. Only an explicitly allowlisted, verified platform operator can replace them; saved values cannot be read back through the application. Audit records contain the operator ID, changed setting names and time, never secret values. Credentials remain until replaced or removed through hosting administration; deleting a customer workspace does not remove the service credentials.</p></section><section id="social-data-deletion"><h2>Optional social workspace</h2><p>Customer memberships, brand rules, verified business facts, account capabilities and minimal enquiry and activity records are stored in SenderDeck. Social OAuth tokens, temporary grants, history snapshots, drafts, incoming webhook payloads and customer-confirmed identity links are encrypted before storage. Content returned to an assistant is subject to that assistant service&apos;s policies.</p><p>History snapshots expire after 15 minutes, local drafts after 24 hours and unprocessed webhook content after 24 hours. Processed webhook bodies are removed. Brand enquiry metadata has configurable retention from 1 to 90 days. Hosted maintenance must be configured before social activation to enforce expiry cleanup and reconciliation. Disconnecting a social account removes its local conversation records and tokens. Customer owners can delete their whole workspace.</p><p>Meta deauthorisation and signed deletion requests remove affected local accounts and their content; a successful deletion callback returns a confirmation code. Provider-hosted conversations are not deleted. Contact links require customer confirmation and are never inferred from names. LinkedIn member data is not ingested while programme and data-use approval are pending. Social monitoring is optional and requires verified provider access and hosting configuration.</p></section><section><h2>Optional public content publishing</h2><p>Brand standing policies, approved captions and uploaded images are encrypted before local storage. Images expire after at most two days and can be fetched by the destination provider through a signed, expiring address. Delivery receipts retain the actual public provider ID or URL, verification evidence and any observed Story expiry. Ordinary daily items follow brand retention. Unresolved or uncertain delivery records remain available for reconciliation, preventing an automatic duplicate retry; owners can resolve them or delete the customer workspace. Disconnecting an account removes its credentials while preserving publication history. Publishing does not grant authority to send customer replies.</p></section>
       <section>
         <h2>1. Who operates SenderDeck</h2>

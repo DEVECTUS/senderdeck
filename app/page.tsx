@@ -1,26 +1,34 @@
 import VersionBadge from "./VersionBadge";
 import type { Metadata } from "next";
-import { publicPageMetadata } from "./site-seo";
+import { publicPageMetadata, HOME_TITLE, HOME_DESCRIPTION, SITE_ORIGIN } from "./site-seo";
 import Image from "next/image";
-import AccountOverview from "./AccountOverview";
+import BrandSummary from "./BrandSummary";
 import WorkspaceNav from "./WorkspaceNav";
 import Link from "next/link";
 import { getSenderDeckUser, senderDeckSignInPath } from "./senderdeck-auth";
 
 export const metadata: Metadata = {
   ...publicPageMetadata("/"),
-  title: "SenderDeck by DEVECTUS",
-  description:
-    "Open-source email and brand conversation tools for Codex and Claude. Manage Gmail and Microsoft accounts, brand rules and approved replies, with clear social activation requirements.",
+  title: HOME_TITLE,
+  description: HOME_DESCRIPTION,
 };
 
 export const dynamic = "force-dynamic";
 
 export default async function Home() {
   const user = await getSenderDeckUser();
-  if (user) return <main className="workspace-page"><WorkspaceNav source={user.authSource} email={user.email} active="overview" /><header className="workspace-heading"><div><p className="workspace-kicker">YOUR WORKSPACE</p><h1>Overview</h1><p>Connect a channel. Choose a brand. Review before sending.</p></div><Link className="secondary dark" href="/conversations">Open conversations →</Link></header><AccountOverview /></main>;
+  if (user) return <main className="workspace-page">
+    <WorkspaceNav source={user.authSource} email={user.email} active="overview" />
+    <header className="workspace-heading"><h1>Overview</h1></header>
+    <BrandSummary />
+  </main>;
   return (
     <main className="product-page">
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify({
+        "@context": "https://schema.org", "@type": "WebSite", name: "SenderDeck",
+        alternateName: "SenderDeck by DEVECTUS", url: SITE_ORIGIN + "/", description: HOME_DESCRIPTION,
+        publisher: { "@type": "Organization", name: "DEVECTUS", url: "https://devectus.com.au/" },
+      }) }} />
       <nav>
         <Link className="brand-lockup" href="/" aria-label="SenderDeck home">
           <Image
@@ -39,10 +47,9 @@ export default async function Home() {
           <p className="eyebrow">{"// Open-source conversation tools by DEVECTUS"}</p>
           <h1>Every inbox.<br /><span>One workspace.</span></h1>
           <p className="lede">
-            An open-source workspace for email and brand conversations, connected to Codex
-            or Claude. Use Gmail and Microsoft email today. Organise brands, enquiries and
-            reply approvals, with WhatsApp Business, Facebook and Instagram activation subject to provider approval.
-            Nothing sends until the exact message and account are explicitly confirmed.
+            SenderDeck brings email and social media into one workspace for each brand.
+            Read messages, review comments and draft replies with Codex or Claude.
+            Nothing sends until you confirm the email or approve the relevant social workflow.
           </p>
           <div className="hero-actions">
             <a className="primary" href={senderDeckSignInPath("/settings")}>
@@ -53,12 +60,13 @@ export default async function Home() {
         </section>
 
       <section className="product-capabilities" id="capabilities" aria-labelledby="capabilities-title">
-        <div className="product-section-heading"><div><p className="eyebrow">{"// What SenderDeck does"}</p><h2 id="capabilities-title">Email today.<br /><span>A foundation for every brand.</span></h2></div><p>One project, distinct provider capabilities. Each connection reports what it can actually read or send.</p></div>
+        <div className="product-section-heading"><div><p className="eyebrow">{"// What SenderDeck does"}</p><h2 id="capabilities-title">Email and social media<br /><span>for every brand.</span></h2></div><p>Choose which accounts to connect and what each one can access.</p></div>
         <div className="product-capability-grid">
-          <article><span className="product-state available">Available</span><h3>Google &amp; Microsoft email</h3><p>Connect up to 10 mailboxes per user. Search and read messages, download attachments, choose an authorised Gmail alias and prepare or update provider-hosted drafts.</p><p>Inspect the sender, recipients, subject, files and current revision before a separate send confirmation.</p><Link href="/settings">Manage email accounts →</Link></article>
+          <article><span className="product-state available">Available</span><h3>Gmail &amp; Microsoft Outlook</h3><p>Connect up to 10 mailboxes per user. Search and read messages, download attachments, choose an authorised Gmail alias and prepare or update provider-hosted drafts.</p><p>Inspect the sender, recipients, subject, files and current revision before a separate send confirmation.</p><Link href="/settings">Manage email accounts →</Link></article>
           <article><span className="product-state available">Available</span><h3>Brands &amp; enquiry workflows</h3><p>Organise customers, brands and account associations. Set language, tone, verified facts and escalation rules. Track enquiry ownership, next actions and activity with customer role controls.</p><p>Social drafts and history snapshots are encrypted and expire. Replies require approval of the exact revision.</p><Link href="/conversations">Explore Conversations →</Link></article>
           <article><span className="product-state pending">Meta eligibility required</span><h3>WhatsApp Business</h3><p>Connect an existing WhatsApp Business phone app through Coexistence, or select an existing Cloud API number. Meta checks business and number eligibility during onboarding.</p><p>Once connected and validated, retained incoming messages support text drafts and approved replies within the 24-hour window. Templates and media sending are unavailable.</p><Link href="/connect/meta?provider=whatsapp">Set up WhatsApp Business →</Link></article>
-          <article><span className="product-state pending">Activation pending</span><h3>Facebook &amp; Instagram</h3><p>Provider adapters cover Page messages, comment and reply trees, hosted OAuth and explicit asset selection. Signed webhooks and reconciliation support hosted monitoring.</p><p>Live access requires an approved platform app, owner consent, verified subscriptions and a working scheduler. Social sending is currently disabled.</p><Link href="/social-setup">See activation requirements →</Link></article>
+          <article><span className="product-state pending">Requires Meta access</span><h3>Facebook &amp; Instagram</h3><p>Review messages and comments by brand. Connect a Facebook Page or Instagram professional account and enable publishing separately.</p><Link href="/social-setup">Check Meta requirements →</Link></article>
+          <article><span className="product-state pending">Requires Google access</span><h3>YouTube</h3><p>Read video comments and replies. Choose additional access to upload videos, schedule publication and reply to comments.</p><Link href="/privacy#google-data">How Google access works →</Link></article>
           <article><span className="product-state pending">Approval pending</span><h3>LinkedIn &amp; coverage limits</h3><p>LinkedIn community access needs programme and data-use approval. Page messaging requires separate partner access. No LinkedIn inbox coverage is currently provided.</p><p>Instagram mentions, social attachment sending and unsupported history remain explicit gaps for native review.</p><Link href="/social-setup#linkedin">Review provider limits →</Link></article>
         </div>
       </section>
@@ -67,12 +75,12 @@ export default async function Home() {
         <article>
           <span>01</span>
           <h2>Explicit account scope</h2>
-          <p>Choose one sender or brand account for each action. Mailbox credentials stay with their owner; customer roles control social access.</p>
+          <p>Choose one sender or brand account for each action. Mailbox credentials stay with their owner. Customer roles control social access.</p>
         </article>
         <article>
           <span>02</span>
           <h2>Deliberate sending</h2>
-          <p>Email drafts stay with the provider. Social drafts expire locally. Each send requires a separate confirmation of the inspected message.</p>
+          <p>Email drafts stay with the provider. Social drafts expire locally. Confirm the sender, recipients and attachments before sending email.</p>
         </article>
         <article>
           <span>03</span>

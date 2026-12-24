@@ -30,7 +30,7 @@ test("renders an authenticated all-brand inbox and read-only YouTube connection"
   assert.match(html,/href="\/connect\/youtube"/);assert.match(html,/YouTube/);assert.doesNotMatch(html,/inbox is empty/);
   const youtube=await worker.fetch(new Request("http://localhost/connect/youtube?brand=synthetic",{headers}),baseEnv,context);
   assert.equal(youtube.status,200);const setup=await youtube.text();
-  assert.match(setup,/Published comments and replies · Read-only/);assert.match(setup,/<details><summary>Details<\/summary>/);assert.match(setup,/YouTube Data API v3/);assert.doesNotMatch(setup,/inbox-scope-note|cancelled, expired or failed/);
+  assert.match(setup,/Videos, comments and replies/);assert.match(setup,/Upload, publish and reply/);assert.match(setup,/<details><summary>Details<\/summary>/);assert.match(setup,/YouTube Data API v3/);assert.doesNotMatch(setup,/inbox-scope-note|cancelled, expired or failed/);
   const failure=await worker.fetch(new Request("http://localhost/connect/youtube?brand=synthetic&connection=api_disabled",{headers}),baseEnv,context);
   assert.match(await failure.text(),/YouTube Data API v3 is disabled/);
 });
@@ -126,7 +126,10 @@ test("renders the SenderDeck product page", async () => {
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
   const html = await response.text();
-  assert.match(html, /<title>SenderDeck by DEVECTUS<\/title>/i);
+  assert.match(html, /<title>SenderDeck by DEVECTUS \| Email and social media inbox<\/title>/i);
+  const site = JSON.parse(html.match(/<script type="application\/ld\+json">([^<]+)<\/script>/)[1]);
+  assert.equal(site.name, "SenderDeck");
+  assert.equal(site.url, "https://senderdeck.devectus.com.au/");
   assert.match(html, /Every inbox/);
   assert.match(html, /Nothing sends until/);
   assert.doesNotMatch(html, /codex-preview|react-loading-skeleton/);
@@ -169,24 +172,30 @@ test("sign-in and authenticated workspace pages are excluded from search indexin
   }
 });
 
-test("signed-in Overview and Connections lead with a compact account table", async () => {
+test("Overview stays separate from the Connections table and picker", async () => {
   const worker = await loadWorker();
   for (const path of ["/", "/accounts"]) {
     const response = await worker.fetch(new Request(`http://localhost${path}`, { headers: { accept: "text/html", "oai-authenticated-user-email": "owner@example.com" } }), baseEnv, context);
     assert.equal(response.status, 200);
     const html = await response.text();
-    assert.match(html, /Loading connections/);
     assert.match(html, /role="status"/);
-    assert.doesNotMatch(html, /No connections loaded|No matching connections/);
-    assert.match(html, /Search connected accounts/);
-    assert.match(html, /Add a connection/);
-    assert.ok(html.indexOf("Loading connections") < html.indexOf('Add a connection'));
+    if (path === "/") {
+      assert.match(html, /Loading overview/);
+      assert.doesNotMatch(html, /Search connected accounts|Add a connection|Filter providers/);
+    } else {
+      assert.match(html, /Loading connections/);
+      assert.doesNotMatch(html, /No connections loaded|No matching connections/);
+      assert.match(html, /Search connected accounts/);
+      assert.match(html, /Add a connection/);
+      assert.ok(html.indexOf("Loading connections") < html.indexOf('<dialog'));
+      assert.ok(html.indexOf('Add a connection') < html.indexOf("Loading connections"));
+    }
     assert.doesNotMatch(html, /channel-card|overview-stats|Your next step|CHOOSE YOUR CHANNEL/);
     assert.match(html, /aria-label="Main navigation"/);
     assert.match(html, /href="\/accounts"/);
     assert.match(html, /OpenAI sign-in/);
     const { version } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
-    assert.ok(html.includes(`v${version}`));
+    assert.equal(html.match(/class="version-badge"[^>]*>([^<]*)</)?.[1], `v${version}`);
     assert.doesNotMatch(html, /Every inbox|Your final say|Public code\. Human stakes/);
   }
   const anonymous = await worker.fetch(new Request("http://localhost/accounts", { headers: { accept: "text/html" } }), baseEnv, context);
@@ -330,8 +339,14 @@ test("exposes a healthy stateless MCP contract", async () => {
   );
   const listed = await list.json();
   const names = listed.result.tools.map((tool) => tool.name);
-  assert.equal(names.length, 69);
-  assert.equal(names.filter(name => name.startsWith("social_")).length, 54);
+  assert.equal(names.length, 75);
+  assert.ok(names.includes("social_publish_overdue_preview"));
+  assert.ok(names.includes("social_publish_overdue_release"));
+  assert.ok(names.includes("social_youtube_videos"));
+  assert.ok(names.includes("social_publish_recovery_preview"));
+  assert.ok(names.includes("social_publish_recovery_release"));
+  assert.ok(names.includes("social_publish_disclosure_record"));
+  assert.equal(names.filter(name => name.startsWith("social_")).length, 60);
   assert.ok(names.includes("account_pause"));
   assert.ok(names.includes("social_account_pause"));
   assert.ok(names.includes("social_comment_inspect"));
@@ -435,9 +450,13 @@ test("connection catalog exposes provider search, categories and individual conn
   const response = await worker.fetch(new Request("http://localhost/accounts", {headers: {accept:"text/html", "oai-authenticated-user-email":"owner@example.com"}}), baseEnv, context);
   assert.equal(response.status, 200);
   const html = await response.text();
-  assert.match(html, /Filter providers/);
+  assert.match(html, /aria-haspopup="dialog"[^>]*>.*?Add a connection<\/button>/);
+  const picker = html.match(/<dialog([^>]*)>([\s\S]*?)<\/dialog>/);
+  assert.ok(picker);
+  assert.doesNotMatch(picker[1], /\bopen\b/);
+  assert.match(picker[2], /Filter providers/);
   assert.match(html, /aria-label="Connection category"/);
-  const options = html.match(/<section class="connection-catalog"[\s\S]*?<\/section>/)?.[0];
+  const options = picker[2].match(/<section class="connection-catalog"[\s\S]*?<\/section>/)?.[0];
   assert.ok(options);
   for (const provider of ["facebook", "instagram", "whatsapp"]) {
     assert.ok(options.includes(`src="/providers/${provider}.svg"`));

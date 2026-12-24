@@ -14,7 +14,7 @@ export default function TermsPage() {
       eyebrow="// Terms of service"
       title="Clear rules for deliberate email."
       summary="These terms govern SenderDeck, including its email integrations and optional social conversation workspace."
-      updated="21 October 2026"
+      updated="17 December 2026"
     >
       <section>
         <h2>1. Agreement and operator</h2>
@@ -24,6 +24,8 @@ export default function TermsPage() {
           Melbourne VIC 3000, Australia. By accessing SenderDeck, you agree to
           these terms. If you use SenderDeck for an organisation, you confirm
           that you are authorised to accept these terms for that organisation.
+        </p>
+        <p>When you use the YouTube integration, you also agree to the <a href="https://www.youtube.com/t/terms">YouTube Terms of Service</a>.
         </p>
       </section>
 

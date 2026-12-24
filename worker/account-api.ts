@@ -44,8 +44,23 @@ export async function handleAccountApi(
     }
 
     if (request.method === "GET") {
+      if (url.searchParams.get("view") === "settings") {
+        const rows = await env.DB.prepare(`SELECT e.id,e.provider,e.email,e.label,e.paused,e.created_at,
+          EXISTS(SELECT 1 FROM senderdeck_identities i WHERE i.user_id=e.user_id AND i.provider=e.provider
+            AND i.provider_account_id=e.provider_account_id) AS enabled
+          FROM email_accounts e WHERE e.user_id=? ORDER BY e.created_at`).bind(userId)
+          .all<{id:string; provider:string; email:string; label:string; paused:number; created_at:number; enabled:number}>();
+        return jsonResponse({ limit: ACCOUNT_LIMIT, accounts: rows.results.map(({paused, created_at, enabled, ...account}) =>
+          ({ ...account, paused: Boolean(paused), connectedAt: new Date(created_at).toISOString(), signInEnabled: Boolean(enabled) })) });
+      }
+      if (url.searchParams.get("view") === "summary") {
+        const rows = await env.DB.prepare(
+          "SELECT id, provider, email, label, paused FROM email_accounts WHERE user_id=? ORDER BY created_at",
+        ).bind(userId).all<{id:string; provider:string; email:string; label:string; paused:number}>();
+        return jsonResponse({ accounts: rows.results.map(row => ({ ...row, paused: Boolean(row.paused) })) });
+      }
       return jsonResponse({
-        accounts: await listAccounts(env, userId, true),
+        accounts: await listAccounts(env, userId, url.searchParams.get("view") !== "senders"),
         limit: ACCOUNT_LIMIT,
       });
     }

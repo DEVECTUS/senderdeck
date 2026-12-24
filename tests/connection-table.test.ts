@@ -18,8 +18,10 @@ test("table shows actual account names, brands, statuses and scoped management l
   for (const value of ["Personal email","owner@example.com","Example Page","Business phone","Example brand","Example company","Limited access","Reconnect","Connected"]) assert.ok(html.includes(value),value);
   assert.match(html, /<table[^>]*aria-label="Connected accounts"/);
   assert.equal((html.match(/<tr>/g)||[]).length,4);
-  assert.ok(html.includes('/settings#account-mail'));
-  assert.ok(html.includes('/conversations?brand=brand&amp;account=phone&amp;tab=Connections'));
+  assert.equal((html.match(/aria-haspopup="dialog"/g)||[]).length,3);
+  assert.match(html,/Manage Personal email/);
+  assert.match(html,/Manage Business phone for Example brand/);
+  assert.doesNotMatch(html,/href="\/(settings|conversations)/);
   assert.doesNotMatch(html, /channel-card|<article|Add connection/);
 });
 
@@ -47,7 +49,7 @@ test("stale validation is a recheck warning, not a disconnected or denied accoun
     assert.match(connectionDetails(account),/does not mean the account was disconnected/);
     assert.match(connectionDetails(account),/Last checked/);
     const html=renderToStaticMarkup(createElement(ConnectionTable,{emails:[],accounts:[account],workspace}));
-    assert.match(html,/Recheck access/);assert.match(html,/tab=Connections/);
+    assert.match(html,/Recheck access/);assert.match(html,/aria-haspopup="dialog"/);
     assert.doesNotMatch(html,/Access unavailable|connection-state error|channel-card/);
   }
 });
@@ -70,7 +72,24 @@ test("paused connections stay visible with separate provider health and resume g
   const paused={...accounts[1],paused:1};
   const html=renderToStaticMarkup(createElement(ConnectionTable,{emails:[{...emails[0],paused:true}],accounts:[paused],workspace}));
   assert.equal((html.match(/>Paused</g)||[]).length,2);
-  assert.match(html,/>Reconnect</);assert.match(html,/Resume in Email settings/);
+  assert.match(html,/>Reconnect</);assert.match(html,/Resume in Manage/);
   assert.equal(connectionStatus(paused).label,"Reconnect");
   assert.match(connectionDetails(paused),/provider connection is retained/);
+});
+
+test("empty sample and Meta denial have different labels without enabling messages", () => {
+  const page = {...accounts[0], capabilities:{messages:"unavailable", comments:"available", messageCheck:"no_sample"}};
+  assert.equal(connectionStatus(page).label,"Connected");
+  assert.match(connectionDetails(page),/No messages to verify/);
+  const denied = {...page,provider:"instagram",capabilities:{...page.capabilities,messageCheck:"denied"}};
+  assert.equal(connectionStatus(denied).label,"Messages blocked");
+  assert.match(connectionDetails(denied),/Meta denied/);
+});
+
+test("reconfigure preserves provider, brand and mailbox name", async () => {
+  const {setupLink} = await import("../app/ConnectionDialog");
+  assert.equal(setupLink(accounts[0]),"/connect/meta?provider=facebook&brand=brand");
+  assert.equal(setupLink(accounts[1]),"/connect/meta?provider=whatsapp&brand=brand");
+  assert.equal(setupLink({...emails[0],brand:{...brand,role:"owner"}}),"/oauth/google/start?label=Personal+email&brand=brand");
+  assert.equal(setupLink({...accounts[0],provider:"youtube"}),"/connect/youtube?brand=brand");
 });

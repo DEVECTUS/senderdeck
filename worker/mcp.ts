@@ -342,11 +342,22 @@ export async function handleMcp(request: Request, env: Env): Promise<Response | 
         },
       });
     }
+    if(rpc.method==="tools/call"&&["social_publish_recovery_preview","social_publish_recovery_release"].includes(String(rpc.params?.name))){
+      return rpcResult(rpc.id,recoveryFailure(error));
+    }
     return rpcResult(rpc.id, {
       content: [{ type: "text", text: message }],
       isError: true,
     });
   }
+}
+
+export function recoveryFailure(error:unknown){
+  const status=error instanceof HttpError?error.status:500;
+  const reason=error instanceof HttpError?error.message:"Recovery outcome unavailable. Inspect the delivery before proceeding.";
+  const data={state:"blocked",complete:false,retry:false,error:reason,status,nextAction:"inspect_delivery"};
+  console.warn("Recovery request blocked",{status,reason:status<500?"validation":"backend"});
+  return {content:[{type:"text",text:JSON.stringify(data)}],structuredContent:data,isError:true};
 }
 
 function oauthSecurity(): readonly Record<string, unknown>[] {

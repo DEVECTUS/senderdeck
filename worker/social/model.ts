@@ -77,8 +77,10 @@ export async function notice(env: Env, accountId: string, reason: string, finger
   await env.DB.prepare("INSERT OR IGNORE INTO social_notices (id, account_id, reason, fingerprint, created_at) VALUES (?, ?, ?, ?, ?)").bind(id(), accountId, reason, fingerprint, Date.now()).run();
 }
 export async function maintenanceStatus(env: Env) {
-  const heartbeat = await env.DB.prepare("SELECT value FROM social_runtime WHERE key='maintenance'").first<{value:number}>();
-  const scheduled = await env.DB.prepare("SELECT value FROM social_runtime WHERE key='maintenance_scheduled'").first<{value:number}>();
+  const [heartbeat, scheduled] = await Promise.all([
+    env.DB.prepare("SELECT value FROM social_runtime WHERE key='maintenance'").first<{value:number}>(),
+    env.DB.prepare("SELECT value FROM social_runtime WHERE key='maintenance_scheduled'").first<{value:number}>(),
+  ]);
   const checkedAt=Date.now(), ageMs=heartbeat ? checkedAt-heartbeat.value : null;
   const schedulerConfigured=env.SOCIAL_SCHEDULER_ENABLED === "true";
   const schedulerRecent=ageMs !== null && ageMs>=0 && ageMs<=1200000;

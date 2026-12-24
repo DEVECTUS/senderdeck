@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useEffect, useState } from "react";
 
 export function selectWorkspaceBrand(brand:string) {
@@ -19,7 +20,11 @@ export default function BrandNavigation({active}:{active:string}) {
     }
     update();
     window.addEventListener("senderdeck-brand",update);
-    return ()=>window.removeEventListener("senderdeck-brand",update);
+    window.addEventListener("popstate",update);
+    return ()=>{
+      window.removeEventListener("senderdeck-brand",update);
+      window.removeEventListener("popstate",update);
+    };
   },[active]);
   const suffix=brand ? "?brand="+encodeURIComponent(brand) : "";
   const links=[
@@ -28,6 +33,6 @@ export default function BrandNavigation({active}:{active:string}) {
     ["publishing","/publishing"+suffix,"Publishing"],["settings","/settings","Email settings"]
   ];
   return <div className="workspace-links">{links.map(([key,href,name])=>
-    <a key={key} href={href} aria-current={active===key?"page":undefined}>{name}</a>
+    <Link prefetch={false} key={key} href={href} aria-current={active===key?"page":undefined}>{name}</Link>
   )}</div>;
 }

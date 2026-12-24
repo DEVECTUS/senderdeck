@@ -2,7 +2,7 @@
 
 import ProviderIcon from "./ProviderIcon";
 import DataLoading from "./DataLoading";
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
 type Provider = "google" | "microsoft";
 
@@ -33,25 +33,47 @@ export default function AccountManager({ userEmail }: { userEmail: string }) {
   const [label, setLabel] = useState("");
   const [error, setError] = useState<string | null>(null);
 
+  const discovery = useRef<AbortController | null>(null);
   const loadAccounts = useCallback(async () => {
+    discovery.current?.abort();
+    const controller = new AbortController();
+    discovery.current = controller;
     setLoading(true);
     try {
-      const response = await fetch("/api/accounts", { cache: "no-store" });
+      const response = await fetch("/api/accounts?view=settings", { cache: "no-store", signal: controller.signal });
       const data = (await response.json()) as AccountResponse;
       if (!response.ok) throw new Error(data.error || "Could not load connected accounts.");
       setError(null);
       setAccounts(data.accounts);
       setLimit(data.limit);
+      if (data.accounts.some(a => a.provider === "google" && !a.paused)) {
+        void fetch("/api/accounts?view=senders", {cache:"no-store", signal:AbortSignal.any([controller.signal, AbortSignal.timeout(30000)])})
+          .then(async response => {
+            if (!response.ok) throw new Error();
+            return (await response.json() as AccountResponse).accounts;
+          })
+          .catch(() => [] as Account[])
+          .then(aliases => {
+            if (controller.signal.aborted) return;
+            setAccounts(current => current.map(account => {
+              if (account.paused || account.provider !== "google") return account;
+              const match = aliases.find(item => item.id === account.id && !item.paused);
+              return { ...account, senderIdentities: match?.senderIdentities,
+                senderDiscoveryError: match ? match.senderDiscoveryError : "Refresh to retry." };
+            }));
+          });
+      }
     } catch (loadError) {
+      if (controller.signal.aborted) return;
       setError(loadError instanceof Error ? loadError.message : "Could not load connected accounts.");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void loadAccounts(), 0);
-    return () => window.clearTimeout(timer);
+    return () => { window.clearTimeout(timer); discovery.current?.abort(); };
   }, [loadAccounts]);
 
   useEffect(() => {
@@ -74,7 +96,7 @@ export default function AccountManager({ userEmail }: { userEmail: string }) {
       if (!response.ok || !data.account) throw new Error(data.error || "Could not rename account.");
       const updated = data.account;
       setAccounts((current) =>
-        current.map((account) => (account.id === accountId ? updated : account)),
+        current.map((account) => (account.id === accountId ? { ...account, ...updated } : account)),
       );
       setEditingId(null);
     } catch (saveError) {
@@ -208,7 +230,7 @@ export default function AccountManager({ userEmail }: { userEmail: string }) {
                     {account.provider === "google" ? (
                       <details className="sender-aliases">
                         <summary>Sender aliases</summary>
-                        {account.senderDiscoveryError ? (
+                        {account.paused ? <p>Paused</p> : !account.senderIdentities && !account.senderDiscoveryError ? <p>Checking aliases…</p> : account.senderDiscoveryError ? (
                           <p role="status">Could not verify aliases: {account.senderDiscoveryError}</p>
                         ) : account.senderIdentities?.some((identity) => !identity.isPrimary) ? (
                           <ul>

@@ -1,10 +1,11 @@
 export type InboxBrand = { id: string; name: string; customer_id: string; role: string };
-export type InboxAccount = { id: string; name: string; provider: string; asset_id: string; paused?: number; status: string; capabilities?: {messages?:string;comments?:string;validationState?:string}; brand: InboxBrand; customer: string };
+export type InboxAccount = { recent?: Pick<InboxThread,'id'|'provider_id'|'kind'|'status'|'last_inbound_at'>[]; id: string; name: string; provider: string; asset_id: string; paused?: number; status: string; capabilities?: {replyComments?:boolean;messages?:string;comments?:string;validationState?:string}; brand: InboxBrand; customer: string };
 export type InboxThread = { id: string; provider_id: string; kind: string; status: string; previewComplete?: boolean; last_inbound_at?: number | null; source_url?: string | null; postContext?: { text: string }; preview?: { id: string; text: string; senderName?: string }[]; account: InboxAccount };
 export type InboxPage = { threads: Omit<InboxThread,"account">[]; nextCursor?: string | null; coverage: { complete: boolean; pages: number; gaps: string[] }; ordering?: string };
 export type History = { items: { id: string; text: string; from: string; senderName?: string; at: number | null; attachments: boolean; role?: string; parentId?: string }[]; nextCursor?: string | null; coverage: { complete: boolean; gaps: string[]; sourceUrl?: string | null } };
 export type Feed = { key: string; account: InboxAccount; kind: "message" | "comment"; page?: InboxPage; error?: string; loading?: boolean; blocked?: boolean };
 export const supportedChannels = ["facebook", "instagram", "youtube", "tiktok"];
+class TemporaryFeedError extends Error {}
 export async function socialRequest<T>(action: string, args: Record<string,unknown>, signal: AbortSignal, request: typeof fetch = fetch): Promise<T> {
   const timeout = AbortSignal.timeout(45000);
   let response: Response;
@@ -13,25 +14,29 @@ export async function socialRequest<T>(action: string, args: Record<string,unkno
     throw error;
   }
   const data = await response.json();
+  if (action==="social_inbox" && response.status===502 && data.error==="Meta could not be reached. No credential verdict was obtained.")
+    throw new TemporaryFeedError(data.error);
   if (!response.ok) throw new Error(data.error || "This account could not be checked.");
   return data;
 }
-export type InboxDiscovery = {brands: InboxBrand[];accounts:InboxAccount[];errors:string[]};
-export async function discoverInbox(signal: AbortSignal, request: typeof fetch = fetch, progress?: (result:InboxDiscovery)=>void) {
-  const workspace = await socialRequest<{ brands: InboxBrand[]; customers: { id: string; name: string }[] }>("social_workspace_list",{},signal,request);
+export type InboxDiscovery = {tiktokConfigured?:boolean;brands: InboxBrand[];accounts:InboxAccount[];errors:string[]};
+export async function discoverInbox(signal: AbortSignal, request: typeof fetch = fetch, progress?: (result:InboxDiscovery)=>void, inboxBrand="") {
+  type Row = Omit<InboxAccount,"brand"|"customer">;
+  const workspace = await socialRequest<{ tiktokConfigured?:boolean; brands: InboxBrand[]; customers: { id: string; name: string }[]; directory?: Record<string, Row[]> }>("social_workspace_list",{directory:true,inboxBrand},signal,request);
   const accounts: InboxAccount[] = [], errors: string[] = [];
-  const publish=()=>{if(!signal.aborted)progress?.({brands:workspace.brands,accounts:[...accounts].sort((a,b)=>a.name.localeCompare(b.name)),errors:[...errors]});};
+  const publish=()=>{if(!signal.aborted)progress?.({tiktokConfigured:workspace.tiktokConfigured,brands:workspace.brands,accounts:[...accounts].sort((a,b)=>a.name.localeCompare(b.name)),errors:[...errors]});};
   publish();
   for (let start = 0; start < workspace.brands.length && !signal.aborted; start += 4) {
     await Promise.all(workspace.brands.slice(start,start+4).map(async brand => {
       try {
-        const result = await socialRequest<{accounts:Omit<InboxAccount,"brand"|"customer">[]}>("social_account_list",{brandId:brand.id},signal,request);
+        const result = workspace.directory ? {accounts:workspace.directory[brand.id] ?? []}
+          : await socialRequest<{accounts:Row[]}>("social_account_list",{brandId:brand.id},signal,request);
         accounts.push(...result.accounts.filter(a=>supportedChannels.includes(a.provider)).map(a=>({...a,brand,customer:workspace.customers.find(c=>c.id===brand.customer_id)?.name || ""})));
       } catch (error) { if (!signal.aborted) errors.push(`${brand.name}: ${error instanceof Error ? error.message : "Connections could not be loaded."}`); }
       publish();
     }));
   }
-  return {brands:workspace.brands,accounts:accounts.sort((a,b)=>a.name.localeCompare(b.name)),errors};
+  return {tiktokConfigured:workspace.tiktokConfigured,brands:workspace.brands,accounts:accounts.sort((a,b)=>a.name.localeCompare(b.name)),errors};
 }
 const platformNames:Record<string,string>={facebook:"Facebook",instagram:"Instagram",youtube:"YouTube",tiktok:"TikTok"};
 export function accountLabel(account:InboxAccount) {
@@ -48,6 +53,14 @@ export function feedsFor(accounts: InboxAccount[]): Feed[] {
     return {key:`${account.id}:${kind}`,account,kind,blocked:blocked||unavailable,...(error?{error}:{})};
   }));
 }
+export function scopedFeeds(accounts:InboxAccount[],filters:{brand:string;account:string;channel:string;kind:string}){
+  return feedsFor(accounts.filter(a=>(!filters.brand||a.brand.id===filters.brand)&&(!filters.account||a.id===filters.account)&&(!filters.channel||a.provider===filters.channel)))
+    .filter(f=>!filters.kind||f.kind===filters.kind).sort((a,b)=>Number(a.kind==="comment")-Number(b.kind==="comment"));
+}
+export function recentMessages(feeds:Feed[]):InboxThread[]{
+  return feeds.flatMap(f=>f.kind==="message"&&!f.account.paused&&!f.blocked&&!f.page&&!f.error
+    ? (f.account.recent??[]).map(t=>({...t,account:f.account})):[]);
+}
 // A shared queue starts the next feed as soon as any slot is free. It can accept
 // accounts while other brands are still being discovered, without batch barriers.
 export function createFeedReader(signal:AbortSignal,receive:(feed:Feed)=>void,request:typeof fetch=fetch) {
@@ -55,7 +68,11 @@ export function createFeedReader(signal:AbortSignal,receive:(feed:Feed)=>void,re
   async function read(feed:Feed) {
     receive({...feed,loading:true,error:undefined});
     try {
-      const page=await socialRequest<InboxPage>("social_inbox",{brandId:feed.account.brand.id,accountId:feed.account.id,kind:feed.kind,limit:10},signal,request);
+      const load=()=>socialRequest<InboxPage>("social_inbox",{brandId:feed.account.brand.id,accountId:feed.account.id,kind:feed.kind,limit:10,compact:true},signal,request);
+      const page=await load().catch(error=>{
+        if(signal.aborted || !(error instanceof TemporaryFeedError))throw error;
+        return load();
+      });
       if(!signal.aborted)receive({...feed,page,loading:false,error:undefined});
     } catch(error) {if(!signal.aborted)receive({...feed,loading:false,error:error instanceof Error?error.message:"This account could not be checked."});}
   }

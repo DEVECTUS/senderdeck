@@ -9,7 +9,7 @@ import { handleOAuthRoute } from "./oauth";
 import { handleMcpAuthentication } from "./mcp-auth";
 import { handleIdentityAuthRoute } from "./identity-auth";
 import { handlePasswordAuth } from "./password-auth";
-import { authenticatedUser, withAuthenticatedUserHeaders } from "./auth";
+import { authenticatedUser, SENDERDECK_USER_ID_HEADER, withAuthenticatedUserHeaders } from "./auth";
 import { isPlatformOperator } from "./social/setup";
 import { resolveMetaSecrets } from "./social/config";
 import { handleSocial } from "./social/api";
@@ -27,6 +27,7 @@ interface ExecutionContext {
 // dangerouslyAllowSVG: true in next.config.js and uncomment below:
 // const imageConfig: ImageConfig = { dangerouslyAllowSVG: true };
 
+declare const __SENDERDECK_BUILD__: string;
 const worker = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
@@ -36,6 +37,7 @@ const worker = {
         status: "ok",
         service: "senderdeck",
         version,
+        build: __SENDERDECK_BUILD__,
         storage: "d1",
         retention: "email-provider-on-demand; optional-social-expiring-encrypted-content",
       });
@@ -104,13 +106,14 @@ const worker = {
     }
 
     // Keep the selected channel and brand through sign-in before framework rendering.
-    if (url.pathname === "/connect/meta" && !await authenticatedUser(request, env)) {
+    const authenticatedRequest = await withAuthenticatedUserHeaders(request, env);
+    if (url.pathname === "/connect/meta" && !authenticatedRequest.headers.has(SENDERDECK_USER_ID_HEADER)) {
       const destination = new URL("/signin", url.origin);
       destination.searchParams.set("return_to", `${url.pathname}${url.search}`);
       return Response.redirect(destination.toString(), 303);
     }
 
-    const rendered = await handler.fetch(await withAuthenticatedUserHeaders(request, env), env, ctx);
+    const rendered = await handler.fetch(authenticatedRequest, env, ctx);
     if (url.pathname === "/operator/social" || url.pathname.startsWith("/operator/social/")) {
       const headers = new Headers(rendered.headers);
       headers.set("cache-control", "no-store");

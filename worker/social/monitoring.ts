@@ -13,9 +13,8 @@ export async function recordDelivery(env: Env, accountId: string, kind: "message
 export async function recordPoll(env: Env, accountId: string, errors: string[]) {
   await env.DB.prepare("INSERT INTO social_monitor_evidence (account_id,poll_at,poll_errors) VALUES (?,?,?) ON CONFLICT(account_id) DO UPDATE SET poll_at=excluded.poll_at,poll_errors=excluded.poll_errors").bind(accountId, Date.now(), JSON.stringify([...new Set(errors)])).run();
 }
-export async function accountMonitoring(env: Env, account: SocialAccount, caps: {webhook:boolean;messages:string;comments:string}) {
-  const evidence = await monitoringEvidence(env, account.id);
-  const runtime = await maintenanceStatus(env);
+export async function accountMonitoring(env: Env, account: SocialAccount, caps: {webhook:boolean;messages:string;comments:string}, status = maintenanceStatus(env)) {
+  const [evidence, runtime] = await Promise.all([monitoringEvidence(env, account.id), status]);
   const settings = json<{enabled?:boolean;intervalMinutes?:number}>(account.monitoring);
   const at = Date.now(), recentPoll = !!evidence?.poll_at && at - evidence.poll_at >= 0 && at - evidence.poll_at <= Math.max(20, (settings.intervalMinutes || 10) * 2) * 60000;
   const deliveryObserved = !!evidence?.messages_at && !!evidence?.comments_at;

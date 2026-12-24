@@ -1,5 +1,122 @@
 # Changelog
 
+## 0.4.71 - 2026-12-18
+
+- Allow a designated owner to prepare additional approved posts without changing the daily schedule or retrying prior deliveries.
+
+## 0.4.70 - 2026-12-17
+
+- Updated homepage search metadata, site name structured data, brand inbox descriptions and sitemap modification dates. Added Google and YouTube data disclosures and links to the channel connection flow.
+
+## 0.4.69 - 2026-12-17
+
+- Add read-only validation of the complete proposed restart and return structured recovery errors. Bind the audit to the exact restart claim.
+
+## 0.4.68 - 2026-12-17
+
+- Preserve upload IDs before transfer and allow an explicit restart only for verified pre-finish interruptions on the approved Page.
+
+## 0.4.67 - 2026-12-16
+
+- Check first-release publisher records, keep uncertain attempts on hold and recognise earlier Facebook Reel links in multi-slot checks.
+
+## 0.4.64 - 2026-12-15
+
+- Verify Facebook Reel links, retain separate source and delivery dates and support exact late recovery evidence without replay.
+
+## 0.4.63 - 2026-12-15
+
+- Add individual owner-approved Facebook Reel recovery for a single pilot Page with fresh native evidence and replay locking.
+
+## 0.4.62 - 2026-12-15
+
+- Recognise lowercase Facebook Story publication and archive statuses.
+
+## 0.4.61 - 2026-12-15
+
+- Keep Story ID inspection available without usable timestamps. Treat the list as incomplete for duplicate checks.
+
+## 0.4.60 - 2026-12-15
+
+- Show same-day Facebook Story IDs on request when live verification is inconclusive. Leave delivery state unchanged.
+
+## 0.4.59 - 2026-12-15
+
+- Match a Facebook video Story by its unique uploaded media ID on the same Page. Preserve the original finish ID.
+
+## 0.4.58 - 2026-12-15
+
+- Accept audited, time-limited native Page label observations for a matching Facebook AI Reel with unsupported Graph readback.
+
+## 0.4.57 - 2026-12-15
+
+- Inspect processing status on a saved Instagram container without submitting it or modifying any receipts.
+
+## 0.4.56 - 2026-12-15
+
+- Automatically retry a temporary Meta inbox connection failure once.
+
+## 0.4.55 - 2026-12-15
+
+- Load only selected inbox feeds, show recent message references while refreshing and batch thread writes and comment reads.
+
+## 0.4.54 - 2026-12-15
+
+- Show only the release version in the header.
+
+## 0.4.53 - 2026-12-15
+
+- Manage account publishing access in Connections, including the Meta authorisation return.
+
+## 0.4.52 - 2026-12-15
+
+- Check Facebook publishing permission for the exact Page and retain recent scope transitions across access checks.
+
+## 0.4.51 - 2026-12-15
+
+- Verify video publication independently of AI label availability. Expose read-only live receipt checks and incomplete Instagram duplicate scans.
+
+## 0.4.50 - 2026-12-15
+
+- Verify requested native Meta video AI disclosure on readback. Protect existing Meta publishing grants during reconnect.
+
+## 0.4.49 - 2026-12-15
+
+- Add approval-gated Meta Reels and separate video Stories, up to five explicit daily slots, and Facebook grant diagnostics.
+
+## 0.4.48 - 2026-12-15
+
+- Automatically recheck stale Facebook and Instagram connections for brand admins while Connections is visible.
+
+## 0.4.47 - 2026-12-14
+
+- Recheck Instagram using the same linked Page and identity when the original login expires. Identify disabled message access.
+
+## 0.4.46 - 2026-12-14
+
+- Recover Instagram Page access from the existing grant and distinguish messaging failures.
+
+## 0.4.45 - 2026-12-14
+
+- Manage mailboxes and social connections in a compact dialog.
+
+## 0.4.44 - 2026-12-14
+
+- Distinguish missing sample conversations from Meta denying message access.
+
+## 0.4.43 - 2026-12-14
+
+- Show brand and account totals on Overview with links to each brand.
+- Open the provider list from Add a connection in the Connections toolbar.
+
+## 0.4.42 - 2026-12-14
+
+- Switch brands locally, batch connection reads and load Gmail aliases in the background.
+
+## 0.4.41 - 2026-12-14
+
+- Display a unique build identifier and offer a Meta Page access review from the account picker.
+
 ## 0.4.40 - 2026-11-19
 
 - Keep readiness for unrelated Meta accounts when saving a verified publishing connection, and immediately record the checked destination against its new grant.

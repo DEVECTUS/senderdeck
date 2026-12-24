@@ -1222,6 +1222,14 @@ footer > div:last-child { text-align: right; }
 .inbox-empty h2 { font-size:18px; color:#354f67; }
 .inbox-empty p { max-width:450px; margin:12px auto; font-size:13px; line-height:1.8; }
 .inbox-empty-mark { font-size:38px; color:#7495b1; margin-bottom:18px; }
+.yt-library { padding:20px; border:1px solid #cad8e4; border-radius:12px; background:#f6f9fc; color:#20394e; }
+.yt-library label,.yt-library fieldset,.yt-library article { display:grid; min-width:0; gap:7px; font-size:14px; }
+.yt-library fieldset { padding:12px 0; border:0; gap:14px; }
+.yt-library input,.yt-library textarea { min-width:0; width:100%; padding:9px; border:1px solid #acbdce; border-radius:7px; background:white; color:#20394e; }
+.yt-library article { padding:12px 0; border-top:1px solid #cad8e4; overflow-wrap:anywhere; }
+.yt-library summary,.yt-library article a { color:#005da3; font-weight:600; cursor:pointer; }
+.yt-library button { margin:8px 8px 0 0; }
+.yt-library h2 { font-size:18px; margin:22px 0 10px; }
 .youtube-connect { max-width:760px; margin:36px auto; }
 .youtube-connect header { margin:26px 0; }
 .youtube-connect h1 { font-size:30px; margin:16px 0; }
@@ -1250,3 +1258,9 @@ footer > div:last-child { text-align: right; }
 .inbox-check-actions summary { cursor:pointer; color:#526e87; }
 .inbox-check-actions details p { font-size:12px; line-height:1.6; color:#63788b; overflow-wrap:anywhere; }
 @media(max-width:700px) { .inbox-check-row { grid-template-columns:1fr; gap:8px; } .inbox-check-status,.inbox-check-actions { margin-left:27px; } }
+
+.native-label-review {max-width:620px; font-size:14px; margin:12px 0; white-space:normal; overflow-wrap:anywhere}
+.native-label-review a {color:#1857a4; text-decoration:underline}
+.native-label-review form {display:grid; gap:10px}
+.native-label-review input[name=labelText] {display:block; width:100%; border:1px solid #98abc3; border-radius:6px; padding:8px; margin-top:5px}
+.native-label-review button {justify-self:start; background:#222; color:white; border-radius:8px; padding:9px 12px}

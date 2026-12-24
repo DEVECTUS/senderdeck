@@ -63,10 +63,12 @@ export interface Env {
   TIKTOK_APP_ID?: string;
   TIKTOK_APP_SECRET?: string;
   TIKTOK_ACCOUNT_AUTH_URL?: string;
+  TIKTOK_VIDEO_PUBLISH_SCOPE?: string;
   SOCIAL_PUBLIC_ORIGIN?: string;
   SOCIAL_SEND_ENABLED?: string;
   /** Independent, default-off organic publishing gate; never enables replies. */
   SOCIAL_PUBLISH_ENABLED?: string;
+  SOCIAL_UNCAPPED_OWNER_ID?: string;
   LINKEDIN_COMMUNITY_APPROVED?: string;
   LINKEDIN_API_VERSION?: string;
   WHATSAPP_TEST_SEND_SCOPE?: string;

@@ -1,6 +1,7 @@
 import { activeWhatsAppTestScope } from "../worker/social/whatsapp-test-sending";
 import { getAccount, getAccessToken, listAccounts, setAccountPaused } from "../worker/accounts";
 import { handleAccountApi } from "../worker/account-api";
+import { handleOAuthRoute } from "../worker/oauth";
 import { processWhatsAppEvent } from "../worker/social/whatsapp-events";
 import { localPublishBlockers } from "../worker/social/publishing-providers";
 import { sendWhatsApp } from "../worker/social/whatsapp";
@@ -13,9 +14,9 @@ import { socialAction, readThread, refreshAccount } from "../worker/social/servi
 import { defaultProfile, assess, validateProfile } from "../worker/social/policy";
 import { accountFor, brandFor, notice, safeAccount, maintenanceStatus, type SocialAccount, type Thread, type History } from "../worker/social/model";
 import { graphPages, readHistory, platformStatus, capabilities, discover, validateConnection, inbox } from "../worker/social/meta";
-import { startOAuth, oauthCallback, grantAssets, selectAsset, selectAdvertisingAccount } from "../worker/social/oauth";
+import { startOAuth, oauthCallback, portfolioPages, grantAssets, selectAsset, selectAdvertisingAccount } from "../worker/social/oauth";
 import { hmac, receiveMeta, processQueue, maintenance, runHostedMaintenance, verifySignedRequest, metaDeletion } from "../worker/social/webhooks";
-import { handleSocial } from "../worker/social/api";
+import { connectionDirectory, handleSocial } from "../worker/social/api";
 import { customerSetup, operatorSetup, checkOperatorApp } from "../worker/social/setup";
 import { encrypt, decrypt, sha256Base64Url } from "../worker/crypto";
 import { resolveMetaSecrets } from "../worker/social/config";
@@ -251,6 +252,96 @@ test("viewer cannot edit brand policy, create drafts, connect or send",async()=>
   assert.equal((await socialAction("social_account_list",{brandId:f.brandId},f.env,"viewer") as {accounts:unknown[]}).accounts.length,1);
 });
 test("tokens and granting identities never appear in account discovery",async()=>{const f=await fixture();const result=JSON.stringify(await socialAction("social_account_list",{brandId:f.brandId},f.env,"alice"));assert.doesNotMatch(result,/page-token|user-token|meta-user|encrypted|v1\./);assert.equal(safeAccount(f.account).id,"account-a");});
+test("brand mailbox OAuth returns to the selected brand without silently sharing a mailbox",async t=>{
+  const f=await fixture();
+  t.after(()=>f.sql.close());
+  const env={...f.env,GOOGLE_CLIENT_ID:"client",GOOGLE_CLIENT_SECRET:"secret",MICROSOFT_CLIENT_ID:"client",MICROSOFT_CLIENT_SECRET:"secret"};
+  t.mock.method(globalThis,"fetch",async(input:RequestInfo|URL)=>{
+    const url=new URL(String(input));
+    if(url.pathname.endsWith("/token"))return Response.json({access_token:"fake",refresh_token:"refresh"});
+    return Response.json({id:"provider",email:"test@example.org",mail:"test@example.org",verified_email:true});
+  });
+  for(const provider of ["google","microsoft"]){
+    const base="https://senderdeck.test/oauth/"+provider;
+    const start=(user:string)=>handleOAuthRoute(new Request(base+"/start?brand="+f.brandId,{headers:{"x-dev-user-email":user}}),env);
+    assert.equal((await start("outsider"))?.status,404);
+    const response=(await start("alice"))!;
+    const state=new URL(response.headers.get("location")!).searchParams.get("state")!;
+    const callback=(value:string)=>handleOAuthRoute(new Request(base+"/callback?code=test&state="+value,{
+      headers:{"x-dev-user-email":"alice",cookie:response.headers.get("set-cookie")!.split(";")[0]},
+    }),env);
+    assert.equal((await callback(state+"bad"))?.status,403);
+    const result=(await callback(state))!;
+    assert.equal(result.status,303);
+    const destination=new URL(result.headers.get("location")!,base);
+    assert.equal(destination.pathname,"/accounts");
+    assert.equal(destination.searchParams.get("brand"),f.brandId);
+    assert.equal(destination.searchParams.get("mailbox"),f.sql.prepare("SELECT id FROM email_accounts WHERE provider=?").get(provider)!.id);
+    assert.equal(destination.hash,"#mailboxes");
+    assert.equal(f.sql.prepare("SELECT count(*) n FROM social_accounts WHERE provider='email'").get()!.n,0);
+  }
+});
+
+test("brand images require membership, skip paused profiles and keep tokens off the CDN",async t=>{
+  const f=await fixture();
+  t.after(()=>f.sql.close());
+  f.sql.prepare("UPDATE social_accounts SET asset_id='123' WHERE id='account-a'").run();
+  const get=(user:string)=>handleSocial(new Request("https://senderdeck.test/api/social/brand-image?brand="+f.brandId,
+    {headers:{"x-dev-user-email":user}}), f.env,()=>{});
+  const requests:Array<[string,string|null]>=[];
+  let src="https://example.org/not-facebook";
+  t.mock.method(globalThis,"fetch",async(input:RequestInfo|URL,init?:RequestInit)=>{
+    const url=new URL(String(input));
+    requests.push([url.hostname,new Headers(init?.headers).get("authorization")]);
+    if(url.hostname==="graph.facebook.com")return Response.json({picture:{data:{url:src}}});
+    return new Response("image",{headers:{"content-type":"image/jpeg"}});
+  });
+  assert.equal((await get("bob"))?.status,404);
+  assert.equal(requests.length,0);
+  assert.equal((await get("alice"))?.status,404);
+  assert.equal(requests.length,1);
+  src="https://scontent.fbcdn.net/photo.jpg";
+  const result=await get("alice");
+  assert.equal(result?.status,200);
+  assert.equal(result?.headers.get("content-type"),"image/jpeg");
+  assert.deepEqual(requests.slice(1),[["graph.facebook.com","Bearer page-token"],["scontent.fbcdn.net",null]]);
+  f.sql.prepare("UPDATE social_accounts SET paused=1").run();
+  assert.equal((await get("alice"))?.status,404);
+  assert.equal(requests.length,3);
+});
+
+test("directory snapshot scopes brands and mailbox links without provider calls",async t=>{
+  const f=await fixture();
+  t.after(()=>f.sql.close());
+  const network=t.mock.method(globalThis,"fetch",async()=>{throw new Error("Unexpected provider call");});
+  f.sql.prepare("INSERT INTO email_accounts (id,user_id,provider,provider_account_id,email,label,encrypted_access_token,scopes,created_at,updated_at) VALUES ('email-a','alice','google','ga','a@example.test','Work','encrypted','',1,1)").run();
+  await socialAction("social_email_link",{brandId:f.brandId,emailAccountId:"email-a"},f.env,"alice");
+  f.sql.prepare("INSERT INTO social_members (id,customer_id,user_id,role) VALUES ('bob',?,'bob','admin')").run(f.customerId);
+  async function directory(user:string) {
+    const req=new Request("https://senderdeck.test/api/social",{method:"POST",headers:{origin:"https://senderdeck.test","content-type":"application/json","x-dev-user-email":user},body:JSON.stringify({action:"social_workspace_list",args:{directory:true}})});
+    const res=await handleSocial(req,f.env,()=>{});
+    assert.equal(res?.status,200);
+    assert.equal(res?.headers.get("cache-control"),"no-store");
+    return res!.json();
+  }
+  const owner=await directory("alice");
+  assert.equal(owner.directory[f.brandId].length,2);
+  assert.doesNotMatch(JSON.stringify(owner),/page-token|user-token|meta-user|encrypted|v1\.|"token"|"profile"|"monitoring"/);
+  const member=await directory("bob");
+  assert.equal(member.directory[f.brandId].length,1);
+  assert.equal(member.directory[f.brandId][0].capabilities.messages,"available");
+  assert.deepEqual(await directory("other"),{customers:[],brands:[],directory:{}});
+  f.sql.prepare("INSERT INTO senderdeck_identities VALUES ('google','ga','alice','a@example.test',1,1)").run();
+  for(const user of ["alice","bob"]){
+    const settings = new Request("https://senderdeck.test/api/accounts?view=settings",{headers:{"x-dev-user-email":user}});
+    const summary = await (await handleAccountApi(settings,f.env))!.json();
+    assert.deepEqual(summary.accounts,user==="alice"?[{id:"email-a",email:"a@example.test",label:"Work",provider:"google",paused:false,connectedAt:new Date(1).toISOString(),signInEnabled:true}]:[]);
+    const req=new Request("https://senderdeck.test/api/accounts?view=summary",{headers:{"x-dev-user-email":user}});
+    const data=await (await handleAccountApi(req,f.env))!.json();
+    assert.deepEqual(data.accounts,user==="alice"?[{id:"email-a",email:"a@example.test",label:"Work",provider:"google",paused:false}]:[]);
+  }
+  assert.equal(network.mock.callCount(),0);
+});
 test("linked mailboxes remain restricted to their owner and provider records survive customer deletion",async()=>{
   const f=await fixture();f.sql.prepare("INSERT INTO email_accounts (id,user_id,provider,provider_account_id,email,label,encrypted_access_token,scopes,created_at,updated_at) VALUES ('email-a','alice','google','ga','a@example.test','Work','encrypted','',1,1)").run();
   const result=await socialAction("social_email_link",{brandId:f.brandId,emailAccountId:"email-a"},f.env,"alice") as {accountId:string};
@@ -698,6 +789,27 @@ test("direct hosted maintenance requires a verified operator and purpose-bound s
   f.sql.prepare("INSERT INTO social_runtime VALUES ('maintenance_lease',?)").run(Date.now()+60000);
   assert.equal((await handleSocial(request(),f.env,()=>{}))!.status,409);
 });
+test("portfolio discovery lists names across pages without granting access or leaking credentials",async t=>{
+  const f=await fixture();
+  t.after(()=>f.sql.close());
+  const grant={userToken:"user-token",providerUserId:"meta-user",permissions:scopes,candidates:[],expiresAt:null};
+  f.sql.prepare("INSERT INTO social_grants (id,user_id,brand_id,encrypted,expires_at) VALUES ('g','alice',?,?,?)").run(f.brandId,await encrypt(JSON.stringify(grant),f.env.TOKEN_ENCRYPTION_KEY),Date.now()+60000);
+  let allowed=true;
+  t.mock.method(globalThis,"fetch",async(input:RequestInfo|URL)=>{
+    const url=new URL(String(input)),path=url.pathname.replace("/v26.0/","");
+    if(path==="debug_token")return Response.json({data:{app_id:"platform",is_valid:true,user_id:"meta-user",scopes:allowed?[...scopes,"business_management"]:scopes}});
+    if(path==="me/businesses")return Response.json({data:[{id:"11"}]});
+    if(path==="11/owned_pages"&&!url.searchParams.has("after"))return Response.json({data:[{id:"21",name:"A",access_token:"secret"}],paging:{next:"https://graph.facebook.com/v26.0/11/owned_pages?after=abc"}});
+    if(path==="11/owned_pages"||path==="11/client_pages")return Response.json({data:[{id:"22",name:"B"}]});
+    return Response.json({data:[]});
+  });
+  assert.deepEqual(await portfolioPages(f.env,"alice",f.brandId,"g"),{pages:[{id:"21",name:"A"},{id:"22",name:"B"}],complete:true});
+  await assert.rejects(portfolioPages(f.env,"bob",f.brandId,"g"));
+  assert.deepEqual((await discover(f.env,"user-token")).candidates,[]);
+  allowed=false;
+  await assert.rejects(portfolioPages(f.env,"alice",f.brandId,"g"),/Review Page access/);
+});
+
 test("verified granular Page targets recover portfolio assets without fabricated tasks or extra scopes",async(t)=>{
   const f=await fixture();const paths:string[]=[];
   t.mock.method(globalThis,"fetch",async(input:RequestInfo|URL)=>{
@@ -760,7 +872,16 @@ test("empty message roots are unverified sample absence, not a provider denial",
   const live = await validateConnection(f.env, f.account);
   assert.equal(live.validation.reads.messageRoots, true); assert.equal(live.validation.reads.messages, false);
   assert.deepEqual(live.validation.probes.messages, { state: "unverified", stage: "roots", reason: "no_sample_root" });
-  assert.ok(live.validation.errors.includes("messages_history_probe_failed:no_sample_root"));
+  assert.ok(!live.validation.errors.includes("messages_history_probe_failed:no_sample_root"));
+  assert.equal(live.status,"limited"); // This fixture also has an empty feed.
+  const validation = {...live.validation, reads:{...live.validation.reads,comments:true}};
+  const account = {...f.account, status:"connected", validated_at:Date.now(), validation:JSON.stringify(validation)};
+  const caps = capabilities(f.env, account);
+  assert.equal(caps.messageCheck,"no_sample");
+  assert.equal(caps.messages,"unavailable");
+  assert.equal(caps.sendMessages,false);
+  assert.equal(capabilities(f.env,{...account,permissions:"[]"}).messageCheck,undefined);
+  assert.equal(capabilities(f.env,{...account,validated_at:1}).messageCheck,undefined);
 });
 
 test("updating a Meta asset preserves its account ID, conversations and monitoring preferences", async t => {
@@ -1538,4 +1659,130 @@ test("simultaneous message and comment checks share validation for the same gran
   await Promise.all([refreshAccount(f.env,first),refreshAccount(f.env,second)]);
   assert.ok(single>0);assert.equal(mock.seen.length,single);
   assert.equal(first.validated_at,second.validated_at);assert.equal(second.status,"connected");
+});
+
+test("Instagram retries message token rejection only with the same verified Page and persists recovery",async t=>{
+  const f=await fixture();
+  provider(t);
+  const original=globalThis.fetch;
+  f.sql.prepare("UPDATE social_accounts SET provider='instagram',asset_id='ig-a' WHERE id=?").run(f.account.id);
+  const account={...f.account,provider:"instagram" as const,asset_id:"ig-a"};
+  const attempts:string[]=[];
+  t.mock.method(globalThis,"fetch",async(input:RequestInfo|URL,init?:RequestInit)=>{
+    const url=new URL(String(input));
+    if(url.pathname.endsWith("/ig-a"))return Response.json({id:"ig-a"});
+    if(url.pathname.endsWith("/me/accounts"))return Response.json({data:[{id:"page-a",access_token:"fresh-page",tasks:["MESSAGING"],instagram_business_account:{id:"ig-a"}}]});
+    if(url.pathname.endsWith("/page-a/conversations")){
+      const auth=new Headers(init?.headers).get("authorization")!;
+      attempts.push(auth);
+      if(auth!=="Bearer fresh-page")return Response.json({error:{code:190,message:"private failure"}},{status:400});
+    }
+    return original(input,init);
+  });
+  await refreshAccount(f.env,account);
+  assert.deepEqual(attempts,["Bearer page-token","Bearer fresh-page"]);
+  assert.equal(capabilities(f.env,account).messages,"available");
+  const stored=f.sql.prepare("SELECT token FROM social_accounts WHERE id=?").get(account.id);
+  assert.equal(await decrypt(String(stored?.token),f.env.TOKEN_ENCRYPTION_KEY),"fresh-page");
+  assert.doesNotMatch(JSON.stringify(safeAccount(account)),/fresh-page|private failure/);
+});
+
+test("admin recheck recovers only from an active matching Page grant and keeps credentials private",async t=>{
+  const f=await fixture();
+  provider(t);
+  const original=globalThis.fetch;
+  const expired=await encrypt("expired-user",f.env.TOKEN_ENCRYPTION_KEY);
+  f.sql.prepare(`INSERT INTO social_accounts (id,brand_id,provider,asset_id,parent_id,provider_user_id,name,token,user_token,expires_at,permissions,status,validation,validated_at,monitoring,created_at)
+    SELECT 'ig-test',brand_id,'instagram','ig-a',asset_id,provider_user_id,'Test',token,?,expires_at,permissions,status,validation,validated_at,monitoring,created_at FROM social_accounts WHERE id=?`).run(expired,f.account.id);
+  const args={brandId:f.brandId,accountId:"ig-test"};
+  t.mock.method(globalThis,"fetch",async(input:RequestInfo|URL,init?:RequestInit)=>{
+    const url=new URL(String(input));
+    if(url.searchParams.get("input_token")==="expired-user")return Response.json({data:{is_valid:false}});
+    if(url.pathname.endsWith("/ig-a"))return Response.json({id:"ig-a"});
+    return original(input,init);
+  });
+  const check=()=>socialAction("social_account_validate",args,f.env,"alice");
+  f.sql.prepare("UPDATE social_accounts SET paused=1 WHERE id=?").run(f.account.id);
+  await assert.rejects(check,/invalid/);
+  f.sql.prepare("UPDATE social_accounts SET paused=0,provider_user_id='other' WHERE id=?").run(f.account.id);
+  await assert.rejects(check,/invalid/);
+  f.sql.prepare("UPDATE social_accounts SET provider_user_id='meta-user' WHERE id=?").run(f.account.id);
+  const result=await check() as {validation:{pageTokenCheck:string}};
+  assert.equal(result.validation.pageTokenCheck,"linked_page_refreshed");
+  assert.doesNotMatch(JSON.stringify(result),/user-token|expired-user|user_token|page-token|replacement/);
+  const next=await check() as {validation:{pageTokenCheck:string}};
+  assert.equal(next.validation.pageTokenCheck,"same_page_token");
+});
+
+test("background validation refreshes an expired Facebook check and skips fresh results", async t => {
+  const f = await fixture();
+  provider(t);
+  const args = {brandId:f.brandId, accountId:f.account.id, staleOnly:true};
+  const run = () => socialAction("social_account_validate", args, f.env, "alice") as Promise<{capabilities:{validationState:string}}>;
+  await socialAction("social_account_validate", { ...args, staleOnly:false }, f.env, "alice");
+  f.sql.prepare("UPDATE social_accounts SET validated_at=? WHERE id=?").run(Date.now()-3600001, f.account.id);
+  assert.equal((await run()).capabilities.validationState,"current");
+  const fetch = t.mock.method(globalThis,"fetch",async()=>{throw new Error("unexpected provider call");});
+  assert.equal((await run()).capabilities.validationState,"current");
+  assert.equal(fetch.mock.callCount(),0);
+});
+
+test("an inbox reconnect cannot replace a Page publishing grant with a narrower grant",async t=>{
+ const f=await fixture(); provider(t);
+ const prior=JSON.stringify([...scopes,"pages_manage_posts"]);
+ f.sql.prepare("UPDATE social_accounts SET permissions=? WHERE id=?").run(prior,f.account.id);
+ const grant={userToken:"user-token",providerUserId:"meta-user",permissions:scopes,candidates:[],expiresAt:Date.now()+60000};
+ f.sql.prepare("INSERT INTO social_grants (id,user_id,brand_id,encrypted,expires_at) VALUES ('narrow',?,?,?,?)").run("alice",f.brandId,await encrypt(JSON.stringify(grant),f.env.TOKEN_ENCRYPTION_KEY),Date.now()+60000);
+ await assert.rejects(selectAsset(f.env,"alice",f.brandId,"narrow","facebook","page-a"),/drop publishing access/);
+ assert.equal(f.sql.prepare("SELECT permissions FROM social_accounts WHERE id=?").get(f.account.id)!.permissions,prior);
+});
+
+test("Page publishing checks require the exact Page and remember loss without rotating grants",async t=>{
+ const {hasPagePublishing}=await import("../worker/social/meta");
+ const grant={permissions:["pages_manage_posts"],granularTargets:[{scope:"pages_manage_posts",ids:["123"]}]};
+ assert.equal(hasPagePublishing(grant,"456"),false);
+ assert.equal(hasPagePublishing(grant,"123"),true);
+ const f=await fixture();provider(t);
+ const prior=JSON.stringify([...scopes,"pages_manage_posts"]);
+ f.sql.prepare("UPDATE social_accounts SET permissions=? WHERE id=?").run(prior,f.account.id);
+ const account={...f.account,permissions:prior};
+ await refreshAccount(f.env,account);
+ await refreshAccount(f.env,account);
+ const row=f.sql.prepare("SELECT * FROM social_accounts WHERE id=?").get(account.id)!;
+ assert.equal(row.token,f.account.token);
+ assert.equal(row.user_token,f.account.user_token);
+ const validation=JSON.parse(String(row.validation));
+ assert.equal(validation.pagePublishingProtected,true);
+ assert.equal(validation.pageScopeHistory.length,1);
+ assert.equal(validation.pageScopeHistory[0].user,false);
+ assert.equal(validation.pageScopeHistory[0].page,false);
+ assert.equal(JSON.parse(String(row.permissions)).includes("pages_manage_posts"),false);
+});
+
+test("recent inbox references respect current membership, brand and pause, with no bodies",async()=>{
+ const f=await fixture();
+ const read=async(user:string,brand?:string)=>JSON.stringify((await connectionDirectory(f.env,user,brand)).directory);
+ assert.match(await read("alice",f.brandId),/thread-a/);
+ assert.doesNotMatch(await read("alice",f.brandId),/person-a/);
+ assert.doesNotMatch(await read("alice"),/thread-a/);
+ assert.doesNotMatch(await read("alice","another"),/thread-a/);
+ assert.doesNotMatch(await read("mallory",""),/thread-a/);
+ f.sql.prepare("UPDATE social_accounts SET paused=1").run();
+ assert.doesNotMatch(await read("alice",""),/thread-a/);
+});
+test("compact inbox takes one provider call for ten embedded previews and keeps stable IDs",async t=>{
+ const f=await fixture();
+ let calls=0;
+ t.mock.method(globalThis,"fetch",async(input:RequestInfo|URL)=>{
+   calls++;
+   const url=new URL(String(input));
+   assert.match(url.searchParams.get("fields")!,/comments.order/);
+   return Response.json({data:Array.from({length:10},(_,i)=>({id:String(i),comments:{data:i?[]:[{id:"c",message:"Hi",from:{id:"abc"}}]}}))});
+ });
+ const read=()=>socialAction("social_inbox",{brandId:f.brandId,accountId:f.account.id,kind:"comment",compact:true},f.env,"alice") as Promise<{threads:{id:string;preview:{text:string}[]}[]}>;
+ const first=await read();
+ assert.equal(calls,1);
+ assert.equal(first.threads.length,10);
+ assert.equal(first.threads[0].preview[0].text,"Hi");
+ assert.deepEqual((await read()).threads.map(t=>t.id),first.threads.map(t=>t.id));
 });
