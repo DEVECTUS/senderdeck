@@ -29,8 +29,8 @@ async function parsePolicy(env:Env,user:string,brandId:string,a:Args):Promise<Pu
   if(new Set(bindings.map(b=>b.channel)).size!==bindings.length)throw new HttpError(400,"Choose one exact destination per channel.");
   for(const binding of bindings){if(!/^\d{1,32}$/.test(binding.assetId))throw new HttpError(400,"Use the exact provider asset ID.");if(binding.accountId){const {account}=await accountFor(env,user,brandId,binding.accountId,admins);verifyDestination(account,binding);}}
   const dailySlots=Number(a.dailySlots??1);
-  if(!Number.isInteger(dailySlots)||dailySlots<1||dailySlots>5||dailySlots>1&&a.allowMetaVideo!==true)throw new HttpError(400,"Additional slots require explicit Meta video approval.");
-  return {...(a.allowMetaVideo===true?{allowMetaVideo:true,dailySlots}:{}),timezone:"Australia/Sydney",startDate:date(a.startDate),destinations:bindings,approvalBasis:str(a.approvalBasis,"approvalBasis",1500),routineOnly:true,paidPromotion:false};
+  if(!Number.isInteger(dailySlots)||dailySlots<1||dailySlots>5||dailySlots>1&&a.allowMetaVideo!==true&&a.allowLinkedInVideo!==true)throw new HttpError(400,"Additional slots require explicit video approval.");
+  return {...(a.allowLinkedInVideo===true?{allowLinkedInVideo:true,dailySlots}:{}),...(a.allowMetaVideo===true?{allowMetaVideo:true,dailySlots}:{}),timezone:"Australia/Sydney",startDate:date(a.startDate),destinations:bindings,approvalBasis:str(a.approvalBasis,"approvalBasis",1500),routineOnly:true,paidPromotion:false};
 }
 
 const carTurntable = "12416f01-b752-4d3e-b6fb-3c2ebf3f9f8d";
@@ -62,7 +62,7 @@ async function assertApproval(env:Env,user:string,row:PublishItem,target:Publish
   const current=await itemFor(env,user,row.brand_id,row.id);const approved=await policy(env,row.brand_id);
   const extra = itemSlot(current) > (approved?.config.dailySlots??1) || (itemSlot(current)>1 && !target.video);
   if(extra && (current.user_id!==user || !uncappedOwner(env,user,await brandFor(env,user,current.brand_id,editors))))throw new HttpError(409,"Additional posts require the authorised brand owner.");
-  if(current.disposition!=="approved"||current.digest!==row.digest||current.revision!==row.revision||!approved?.enabled||approved.revision!==row.policy_revision||target.video&&!approved.config.allowMetaVideo||!approved.config.destinations.some(b=>matches(b,target)))throw new HttpError(409,"Publication is cancelled, declined, changed or outside the current standing approval.");
+  if(current.disposition!=="approved"||current.digest!==row.digest||current.revision!==row.revision||!approved?.enabled||approved.revision!==row.policy_revision||target.video&&!(target.channel==="linkedin_feed"?approved.config.allowLinkedInVideo:approved.config.allowMetaVideo)||!approved.config.destinations.some(b=>matches(b,target)))throw new HttpError(409,"Publication is cancelled, declined, changed or outside the current standing approval.");
   await brandFor(env,approved.actor,row.brand_id,admins);if(proof)await checkException(env,user,current,proof);else if(observation && row.brand_id===carTurntable && row.topic_date<sydneyTime().date)await brandFor(env,user,row.brand_id,['owner']);else releaseDate(row.topic_date);requirePublishing(env);
   if(!target.accountId)throw new HttpError(409,"This destination has no connected SenderDeck account.");
   const {account}=await accountFor(env,user,row.brand_id,target.accountId,editors);verifyDestination(account,target);return account;
@@ -151,7 +151,7 @@ async function release(env:Env,user:string,row:PublishItem,channelName:PublishCh
   if(delivery.state==="publishing"){if(delivery.started_at&&Date.now()-delivery.started_at>300000)await mark(env,delivery,"unknown",delivery.stage,"interrupted_attempt_requires_reconciliation");throw new HttpError(409,"An attempt is active or interrupted; no duplicate request was sent.");}
   const account=await assertApproval(env,user,row,target,proof);if(proof && await fingerprint(account)!==proof.fingerprint)throw new HttpError(409,'Connection changed.');if(!proof)await clearance(env,account,row,channelName);
   const media=await mediaFor(env,row.brand_id,target.mediaId);validatePublishingImage(media,channelName);
-  if(row.brand_id===carTurntable && target.video)await noSibling(env,row,media.sha256);
+  if((row.brand_id===carTurntable||channelName==="linkedin_feed") && target.video)await noSibling(env,row,media.sha256);
   let nativeRequired=false;
   let sourceFeedReceipt:string|null=null;
   if(isStory(channelName)){const feed=await env.DB.prepare("SELECT * FROM social_publish_deliveries WHERE item_id=? AND channel=? AND state IN ('published','external_published')").bind(row.id,`${providerFor(channelName)}_feed`).first<Delivery>();if(!feed)throw new HttpError(409,"Verify this same daily topic's feed receipt before its separate Story.");if(target.isAiGenerated && JSON.parse(feed.receipt||"{}")?.nativeAiDisclosure!=="verified"){
@@ -166,7 +166,7 @@ async function release(env:Env,user:string,row:PublishItem,channelName:PublishCh
   let finalCrossed=false;
   try{
     const receipt=await dispatchPublishing(env,grant,target,media,{
-      async beforeWrite(stage){const current=await assertApproval(env,user,row,target,proof);if(JSON.parse(current.monitoring).publishingDisabled || await fingerprint(current)!==expectedFingerprint)throw new HttpError(409,"The saved grant or destination changed during preparation.");if(!proof)await clearance(env,current,row,channelName);if(stage==="publish"&&baseline&&(await dailyPageCheck(env,row,target,grant.token,manifest.title,delivery.prepared_id))?.digest!==baseline.digest)throw new HttpError(409,"Page activity changed. Repeat preflight.");if(nativeRequired)await requireNativeDisclosure(env,row,manifest,delivery,current);const active=await env.DB.prepare("UPDATE social_publish_deliveries SET stage=?,updated_at=? WHERE id=? AND state='publishing' RETURNING id").bind(stage,Date.now(),delivery.id).first();if(!active)throw new HttpError(409,"This destination is no longer claimed by the active attempt.");if(stage==="publish")finalCrossed=true;},
+      async beforeWrite(stage){const current=await assertApproval(env,user,row,target,proof);if(JSON.parse(current.monitoring).publishingDisabled || await fingerprint(current)!==expectedFingerprint)throw new HttpError(409,"The saved grant or destination changed during preparation.");if(!proof)await clearance(env,current,row,channelName);if(channelName==="linkedin_feed"&&target.video&&stage==="publish")await noSibling(env,row,media.sha256);if(stage==="publish"&&baseline&&(await dailyPageCheck(env,row,target,grant.token,manifest.title,delivery.prepared_id))?.digest!==baseline.digest)throw new HttpError(409,"Page activity changed. Repeat preflight.");if(nativeRequired)await requireNativeDisclosure(env,row,manifest,delivery,current);const active=await env.DB.prepare("UPDATE social_publish_deliveries SET stage=?,updated_at=? WHERE id=? AND state='publishing' RETURNING id").bind(stage,Date.now(),delivery.id).first();if(!active)throw new HttpError(409,"This destination is no longer claimed by the active attempt.");if(stage==="publish")finalCrossed=true;},
       async checkpoint(preparedId){await env.DB.prepare("UPDATE social_publish_deliveries SET prepared_id=?,updated_at=? WHERE id=? AND state='publishing'").bind(preparedId,Date.now(),delivery.id).run();delivery.prepared_id=preparedId;},
       async receiptId(providerId){await env.DB.prepare("UPDATE social_publish_deliveries SET provider_id=?,receipt_key=?,stage='readback',updated_at=? WHERE id=? AND state='publishing'").bind(providerId,await sha256Base64Url(providerId),Date.now(),delivery.id).run();delivery.provider_id=providerId;},
     },delivery.prepared_id);
@@ -175,7 +175,7 @@ async function release(env:Env,user:string,row:PublishItem,channelName:PublishCh
     await env.DB.prepare("UPDATE social_publish_deliveries SET state='published',stage='verified',receipt=?,error=?,updated_at=? WHERE id=?").bind(JSON.stringify(receipt),warning,Date.now(),delivery.id).run();await audit(env,row.brand_id,user,"organic_publication_verified",delivery.id);return safeDelivery({...delivery,state:"published",stage:"verified",receipt:JSON.stringify(receipt),error:warning,updated_at:Date.now()});
   }catch(error){
     const code=error instanceof PublishingProviderError?error.code:error instanceof HttpError?"publishing_check_or_readback_failed":"publishing_result_uncertain";
-    const pending=!finalCrossed&&delivery.prepared_id&&error instanceof PublishingProviderError&&["instagram_container_not_ready","linkedin_image_not_ready_or_wrong_owner"].includes(error.code)&&!error.definitelyRejected;
+    const pending=!finalCrossed&&delivery.prepared_id&&error instanceof PublishingProviderError&&["instagram_container_not_ready","linkedin_image_not_ready_or_wrong_owner","linkedin_video_processing"].includes(error.code)&&!error.definitelyRejected;
     const state=delivery.provider_id?"unknown":pending?"prepared":!finalCrossed?"failed":error instanceof PublishingProviderError&&error.definitelyRejected?"failed":"unknown";
     await mark(env,delivery,state,finalCrossed?"publish_or_readback":"preparation",code);return safeDelivery({...delivery,state,stage:finalCrossed?"publish_or_readback":"preparation",error:code,updated_at:Date.now()});
   }
@@ -191,7 +191,7 @@ export async function publishingAction(name:string,a:Args,env:Env,user:string):P
   const workspace=await brandFor(env,user,brandId,readonly?undefined:editors);
   if(name==="social_publish_policy_get"){fields(a,["brandId"]);const row=await policy(env,brandId);return row?{uncappedDailyPosts:uncappedOwner(env,user,workspace),revision:row.revision,enabled:!!row.enabled,config:row.config,updatedAt:row.updated_at}:{revision:0,enabled:false,config:null};}
   if(["social_publish_policy_preview","social_publish_policy_set"].includes(name)){
-    await brandFor(env,user,brandId,admins);fields(a,["brandId","revision","enabled","timezone","startDate","destinations","approvalBasis","routineOnly","paidPromotion","allowMetaVideo","dailySlots","confirmed","confirmation","lateFirstReleases"]);const config=await parsePolicy(env,user,brandId,a);
+    await brandFor(env,user,brandId,admins);fields(a,["brandId","revision","enabled","timezone","startDate","destinations","approvalBasis","routineOnly","paidPromotion","allowMetaVideo","allowLinkedInVideo","dailySlots","confirmed","confirmation","lateFirstReleases"]);const config=await parsePolicy(env,user,brandId,a);
     if(a.lateFirstReleases!==undefined){
       await brandFor(env,user,brandId,["owner"]);
       const active=await policy(env,brandId);
@@ -231,10 +231,10 @@ export async function publishingAction(name:string,a:Args,env:Env,user:string):P
       return recoverReel(env,user,{...a.recoveryCheck,brandId},"check");
     }
     fields(a,["brandId"]);const accounts=(await env.DB.prepare("SELECT * FROM social_accounts WHERE brand_id=? AND provider IN ('facebook','instagram','linkedin') ORDER BY name").bind(brandId).all<SocialAccount>()).results;
-    return {brandId,uncappedDailyPosts:uncappedOwner(env,user,workspace),enabled:env.SOCIAL_PUBLISH_ENABLED==="true",channels:await Promise.all(channels.map(async channelName=>({channel:channelName,nativeAiDisclosure:channelName==="linkedin_feed"?"unsupported":"is_ai_generated_with_readback",videoPlacement:channelName==="linkedin_feed"?null:isStory(channelName)?"video_story":"reel",altText:isStory(channelName)?"not_supported":"supported",accounts:await Promise.all(accounts.filter(ac=>ac.provider===providerFor(channelName)).map(async ac=>{const blockers=localPublishBlockers(env,ac,channelName);if(env.SOCIAL_PUBLISH_ENABLED!=="true")blockers.push("hosting_publishing_disabled");const check=await env.DB.prepare("SELECT * FROM social_publish_checks WHERE account_id=? AND channel=?").bind(ac.id,channelName).first<Check>();const validationState=publishingCheckState(check,await fingerprint(ac));const current=validationState==="current";if(!current)blockers.push("publishing_validation_required");if(validationState==="failed")blockers.push("publishing_validation_failed");return {accountId:ac.id,assetId:ac.asset_id,name:ac.name,state:blockers.length?"blocked":"ready",blockers,validationState,validationFreshUntil:check?.expires_at||null,lastValidatedAt:current?check!.checked_at:null};})),notConnected:!accounts.some(ac=>ac.provider===providerFor(channelName))}))),replyApprovalsUnchanged:true};
+    return {brandId,uncappedDailyPosts:uncappedOwner(env,user,workspace),enabled:env.SOCIAL_PUBLISH_ENABLED==="true",channels:await Promise.all(channels.map(async channelName=>({channel:channelName,nativeAiDisclosure:channelName==="linkedin_feed"?"unsupported":"is_ai_generated_with_readback",customThumbnail:channelName==="linkedin_feed",videoPlacement:channelName==="linkedin_feed"?"company_video":isStory(channelName)?"video_story":"reel",altText:isStory(channelName)?"not_supported":"supported",accounts:await Promise.all(accounts.filter(ac=>ac.provider===providerFor(channelName)).map(async ac=>{const blockers=localPublishBlockers(env,ac,channelName);if(env.SOCIAL_PUBLISH_ENABLED!=="true")blockers.push("hosting_publishing_disabled");const check=await env.DB.prepare("SELECT * FROM social_publish_checks WHERE account_id=? AND channel=?").bind(ac.id,channelName).first<Check>();const validationState=publishingCheckState(check,await fingerprint(ac));const current=validationState==="current";if(!current)blockers.push("publishing_validation_required");if(validationState==="failed")blockers.push("publishing_validation_failed");return {accountId:ac.id,assetId:ac.asset_id,name:ac.name,state:blockers.length?"blocked":"ready",blockers,validationState,validationFreshUntil:check?.expires_at||null,lastValidatedAt:current?check!.checked_at:null};})),notConnected:!accounts.some(ac=>ac.provider===providerFor(channelName))}))),replyApprovalsUnchanged:true};
   }
   if(name==="social_publish_validate"){
-    fields(a,["brandId","accountId","channel"]);const channelName=channel(a.channel);const {account}=await accountFor(env,user,brandId,str(a.accountId,"accountId",100),editors);try{await publishingGrant(env,account,channelName);}catch(error){await storeCheck(env,account,channelName,{kind:"validation",verified:false,state:"blocked"});throw error;}await storeCheck(env,account,channelName,{kind:"validation",state:"verified"},publishingValidationLifetime);return {accountId:account.id,assetId:account.asset_id,channel:channelName,nativeAiDisclosure:channelName==="linkedin_feed"?"unsupported":"is_ai_generated_with_readback",videoPlacement:channelName==="linkedin_feed"?null:isStory(channelName)?"video_story":"reel",destinationVerified:true,checkedAt:Date.now(),publishingEnabled:env.SOCIAL_PUBLISH_ENABLED==="true",note:"Inbox validation and webhook/reply sending are separate."};
+    fields(a,["brandId","accountId","channel"]);const channelName=channel(a.channel);const {account}=await accountFor(env,user,brandId,str(a.accountId,"accountId",100),editors);try{await publishingGrant(env,account,channelName);}catch(error){await storeCheck(env,account,channelName,{kind:"validation",verified:false,state:"blocked"});throw error;}await storeCheck(env,account,channelName,{kind:"validation",state:"verified"},publishingValidationLifetime);return {accountId:account.id,assetId:account.asset_id,channel:channelName,nativeAiDisclosure:channelName==="linkedin_feed"?"unsupported":"is_ai_generated_with_readback",customThumbnail:channelName==="linkedin_feed",videoPlacement:channelName==="linkedin_feed"?"company_video":isStory(channelName)?"video_story":"reel",destinationVerified:true,checkedAt:Date.now(),publishingEnabled:env.SOCIAL_PUBLISH_ENABLED==="true",note:"Inbox validation and webhook/reply sending are separate."};
   }
   if(name==="social_publish_prepare")return prepare(env,user,brandId,a,uncappedOwner(env,user,workspace));
   if(name==="social_publish_list"&&a.pageAccountId!==undefined){
@@ -400,11 +400,20 @@ async function prepare(env:Env,user:string,brandId:string,a:Args,uncapped:boolea
   if(a.isAiGenerated!==undefined&&typeof a.isAiGenerated!=="boolean")throw new HttpError(400,"Use a boolean for AI disclosure.");
   const targets:PublishTarget[]=[];
   for(const raw of array(a.targets,"targets")){
-    fields(raw,["channel","accountId","assetId","caption","altText","mediaId"]);const dest=destination(raw);if(!/^\d{1,32}$/.test(dest.assetId))throw new HttpError(400,"Use the exact provider asset ID.");
+    fields(raw,["channel","accountId","assetId","caption","altText","mediaId","thumbnailMediaId"]);const dest=destination(raw);if(!/^\d{1,32}$/.test(dest.assetId))throw new HttpError(400,"Use the exact provider asset ID.");
     if(dest.accountId){const {account}=await accountFor(env,user,brandId,dest.accountId,editors);verifyDestination(account,dest);}
     if(typeof raw.caption!=="string"||raw.caption.length>(dest.channel==="instagram_feed"?2200:dest.channel==="linkedin_feed"?3000:5000)||isStory(dest.channel)&&raw.caption!=="")throw new HttpError(400,"Feed captions must fit their channel. Story text must be contained in the approved artwork.");if(!isStory(dest.channel)&&!raw.caption.trim())throw new HttpError(400,"Provide the approved feed caption.");
     const media=await mediaFor(env,brandId,str(raw.mediaId,"mediaId",100));validatePublishingImage(media,dest.channel);if(a.isAiGenerated && media.mime!=="video/mp4")throw new HttpError(400,"Native AI disclosure requires a separate Meta video item.");
-    targets.push({...dest,...(media.mime==="video/mp4"?{video:true}:{}),...(a.isAiGenerated?{isAiGenerated:true as const}:{}),caption:raw.caption,altText:str(raw.altText,"altText",1500),mediaId:media.id});
+    if(dest.channel==="linkedin_feed"&&a.isAiGenerated)throw new HttpError(409,"LinkedIn cannot verify native AI disclosure.");
+    let thumbnail={};
+    if(raw.thumbnailMediaId!==undefined){
+      if(dest.channel!=="linkedin_feed"||media.mime!=="video/mp4")throw new HttpError(400,"Thumbnail requires a LinkedIn video.");
+      const cover=await mediaFor(env,brandId,str(raw.thumbnailMediaId,"thumbnailMediaId",100));
+      validatePublishingImage(cover,dest.channel);
+      if(cover.mime!=="image/jpeg")throw new HttpError(400,"Use approved JPEG artwork.");
+      thumbnail={thumbnailMediaId:cover.id,thumbnailSha256:cover.sha256};
+    }
+    targets.push({...dest,...thumbnail,...(media.mime==="video/mp4"?{video:true}:{}),...(a.isAiGenerated?{isAiGenerated:true as const}:{}),caption:raw.caption,altText:str(raw.altText,"altText",1500),mediaId:media.id});
   }
   if(new Set(targets.map(t=>t.channel)).size!==targets.length)throw new HttpError(400,"Duplicate destination channel.");targets.sort((x,y)=>x.channel.localeCompare(y.channel));
   const videos=targets.filter(t=>t.video);
@@ -417,7 +426,7 @@ async function prepare(env:Env,user:string,brandId:string,a:Args,uncapped:boolea
   }
   const slot=Number(a.slot??1);
   const extra=slot>(config?.config.dailySlots??1)||(slot>1&&targets.some(t=>!t.video));
-  if(!Number.isSafeInteger(slot)||slot<1||(extra&&!uncapped)||(videos.length&&!config?.config.allowMetaVideo)) throw new HttpError(409,"Media or slot outside explicit video approval.");
+  if(!Number.isSafeInteger(slot)||slot<1||(extra&&!uncapped)||(videos.some(t=>!(t.channel==="linkedin_feed"?config?.config.allowLinkedInVideo:config?.config.allowMetaVideo)))) throw new HttpError(409,"Media or slot outside explicit video approval.");
   const manifest:PublishManifest={contentKey,topicDate,title,targets,...(slot>1?{slot}:{})};const digest=await sha256Base64Url(JSON.stringify(manifest));
   if(videoHash&&await env.DB.prepare("SELECT id FROM social_publish_items WHERE brand_id=? AND topic_date=? AND video_hash=? AND content_key<>?").bind(brandId,topicDate,videoHash,contentKey).first())throw new HttpError(409,"Video already registered for this Sydney date. Reconcile the existing item.");
   const old=await env.DB.prepare("SELECT * FROM social_publish_items WHERE brand_id=? AND (content_key=? OR (topic_date=? AND slot=? AND extra_slot=?))").bind(brandId,contentKey,topicDate,...slotPair(slot)).first<PublishItem>();

@@ -4,7 +4,7 @@ import { decrypt } from "../crypto";
 import { hasPagePublishing, discover, graph, inspectToken, GRAPH_VERSION, MetaProviderError } from "./meta";
 import type { SocialAccount } from "./model";
 import { isStory, providerFor, safeUrl, PublishingProviderError, sydneyTime, type PublishChannel, type PublishTarget, type Media, type ProviderReceipt } from "./publishing-model";
-import { mediaBytes, providerMediaUrl } from "./publishing-media";
+import { mediaFor, hexHash, mediaBytes, providerMediaUrl } from "./publishing-media";
 
 type ObjectData=Record<string,unknown>;
 // Community Management provides rw_organization_admin. The read-only variant
@@ -31,6 +31,7 @@ async function jsonRequest(url:string,init:RequestInit,timeoutMs=20000):Promise<
   if(response.status>=300&&response.status<400)throw new PublishingProviderError(false,"provider_redirect_rejected",response.status);
   const data=await response.json().catch(()=>null) as ObjectData|null;
   if(!response.ok||data?.error){const rejected=response.status>=400&&response.status<500||response.ok&&!!data?.error;throw new PublishingProviderError(rejected,rejected?`provider_rejected_http_${response.status}`:"provider_result_uncertain",response.status);}
+  if(!data&&response.ok&&url.endsWith("/videos?action=finalizeUpload"))return {data:{},headers:response.headers};
   if(!data&&response.status===201&&response.headers.has("x-restli-id"))return {data:{},headers:response.headers};
   if(!data||typeof data!=="object"||Array.isArray(data))throw new PublishingProviderError(false,"provider_response_invalid",response.status);
   return {data,headers:response.headers};
@@ -47,7 +48,7 @@ export async function linkedinTokenInfo(env:Env,token:string) {
   return {permissions,expiresAt:data.expires_at*1000};
 }
 export async function linkedinApi(env:Env,token:string,path:string,body?:ObjectData) {
-  if(!/^\/(organizations\/\d+|organizationAcls\?|images(?:\?|\/)|posts(?:\?|\/|$))/.test(path))throw new HttpError(400,"Unsupported LinkedIn publishing endpoint.");
+  if(!/^\/(organizations\/\d+|organizationAcls\?|videos(?:\?|\/)|images(?:\?|\/)|posts(?:\?|\/|$))/.test(path))throw new HttpError(400,"Unsupported LinkedIn publishing endpoint.");
   const version=env.LINKEDIN_API_VERSION||"202608";if(!/^20\d{4}$/.test(version))throw new HttpError(503,"Configure a supported LinkedIn API version.");
   return jsonRequest(`https://api.linkedin.com/rest${path}`,{method:body?"POST":"GET",headers:{authorization:`Bearer ${token}`,"Linkedin-Version":version,"X-Restli-Protocol-Version":"2.0.0","content-type":"application/json"},...(body?{body:JSON.stringify(body)}:{})});
 }
@@ -98,7 +99,7 @@ export async function publishingGrant(env:Env,account:SocialAccount,channel:Publ
 }
 export function validatePublishingImage(media:Media,channel:PublishChannel) {
   if(media.mime==="video/mp4"){
-    if(media.state!=="ready"||channel==="linkedin_feed"||!media.width||!media.height||media.width*16!==media.height*9||media.width<540||media.width>1080||media.bytes>12*1024*1024)throw new HttpError(409,"Use a verified vertical Meta video.");
+    if(media.state!=="ready"||!media.width||!media.height||media.width*16!==media.height*9||media.width<540||media.width>1080||media.bytes>12*1024*1024)throw new HttpError(409,"Use a verified vertical MP4 video.");
     return;
   }
   if(media.state!=="ready"||!media.width||!media.height||media.bytes>4*1024*1024)throw new HttpError(409,"Use a completed image upload up to 4 MiB.");
@@ -114,6 +115,84 @@ export async function instagramContainerStatus(grant:PublishGrant,preparedId:str
   if(container.id!==preparedId)throw new PublishingProviderError(false,"instagram_container_identity_mismatch");
   const code=String(container.status_code);
   return ["IN_PROGRESS","FINISHED","ERROR","EXPIRED","PUBLISHED"].includes(code)?code:"UNKNOWN";
+}
+type VideoSession={
+  video:string;uploadToken:string;uploadUrlsExpireAt:number;
+  thumbnailUploadUrl?:string;uploadThumbnailUrl?:string;thumbnail?:string;
+  uploadInstructions:{uploadUrl:string;firstByte:number;lastByte:number}[];
+};
+function uploadEndpoint(raw:unknown){
+  if(typeof raw==="string"){
+    const url=new URL(raw);
+    if(url.origin==="https://www.linkedin.com"&&!url.username&&!url.password&&/^\/dms-(mpf-)?uploads\//.test(url.pathname))return url;
+  }
+  throw new PublishingProviderError(true,"linkedin_upload_endpoint_unavailable");
+}
+async function putPart(url:URL,bytes:Uint8Array,hooks:DispatchHooks,thumbnail=false){
+  await hooks.beforeWrite("upload");
+  const headers=new Headers({"Content-Type":"application/octet-stream"});
+  if(thumbnail)headers.set("media-type-family","STILLIMAGE");
+  const response=await fetch(url,{method:"PUT",body:bytes.slice(),headers,redirect:"manual",signal:AbortSignal.timeout(25000)});
+  if(!response.ok)throw new PublishingProviderError(false,"linkedin_video_part_rejected",response.status);
+  return response.headers.get("etag");
+}
+async function uploadLinkedInVideo(env:Env,grant:PublishGrant,target:PublishTarget,media:Media,hooks:DispatchHooks){
+  const bytes=await mediaBytes(env,media);
+  const cover=target.thumbnailMediaId?await mediaFor(env,media.brand_id,target.thumbnailMediaId):null;
+  const artwork=cover?await mediaBytes(env,cover):null;
+  if(await hexHash(bytes)!==media.sha256||cover&&(!artwork||cover.mime!=="image/jpeg"||await hexHash(artwork)!==target.thumbnailSha256))
+    throw new HttpError(409,"Approved video or thumbnail changed.");
+  await hooks.beforeWrite("upload");
+  const {data}=await linkedinApi(env,grant.token,"/videos?action=initializeUpload",{initializeUploadRequest:{
+    owner:"urn:li:organization:"+target.assetId,fileSizeBytes:bytes.byteLength,uploadCaptions:false,uploadThumbnail:!!artwork
+  }});
+  const session=data.value as VideoSession;
+  if(!session||!/^urn:li:video:[\w-]+$/.test(session.video)||typeof session.uploadToken!=="string"||
+    !(session.uploadUrlsExpireAt>Date.now())||!Array.isArray(session.uploadInstructions)||session.uploadInstructions.length>10)
+    throw new PublishingProviderError(false,"linkedin_video_session_invalid");
+  const thumb=artwork?uploadEndpoint(session.thumbnailUploadUrl??session.uploadThumbnailUrl??session.thumbnail):null;
+  let offset=0;
+  const parts=session.uploadInstructions.map(({uploadUrl,firstByte,lastByte})=>{
+    if(firstByte!==offset||!Number.isSafeInteger(lastByte)||lastByte<firstByte||firstByte>=bytes.byteLength)
+      throw new PublishingProviderError(false,"linkedin_video_range_invalid");
+    offset=Math.min(lastByte+1,bytes.byteLength);
+    return {url:uploadEndpoint(uploadUrl),start:firstByte,end:offset};
+  });
+  if(offset!==bytes.byteLength)throw new PublishingProviderError(false,"linkedin_video_incomplete");
+  const uploadedPartIds:string[]=[];
+  for(const part of parts){
+    const tag=await putPart(part.url,bytes.slice(part.start,part.end),hooks);
+    if(!tag)throw new PublishingProviderError(false,"linkedin_video_part_id_missing");
+    uploadedPartIds.push(tag);
+  }
+  if(thumb&&artwork)await putPart(thumb,artwork,hooks,true);
+  await hooks.beforeWrite("upload");
+  await linkedinApi(env,grant.token,"/videos?action=finalizeUpload",{finalizeUploadRequest:{
+    video:session.video,uploadToken:session.uploadToken,uploadedPartIds
+  }});
+  await hooks.checkpoint(session.video);
+  return session.video;
+}
+async function verifyLinkedInVideo(env:Env,grant:PublishGrant,urn:string|null,cover:boolean){
+  if(!urn||!/^urn:li:video:[\w-]+$/.test(urn))throw new HttpError(409,"LinkedIn video identity missing.");
+  const {data}=await linkedinApi(env,grant.token,"/videos/"+encodeURIComponent(urn));
+  if(data.id!==urn||data.owner!=="urn:li:organization:"+grant.account.asset_id)throw new HttpError(409,"LinkedIn video owner mismatch.");
+  if(data.status==="PROCESSING_FAILED")throw new PublishingProviderError(true,"linkedin_video_processing_failed");
+  if(data.status!=="AVAILABLE"||cover&&(typeof data.thumbnail!=="string"||!data.thumbnail.startsWith("https://")))
+    throw new PublishingProviderError(false,"linkedin_video_processing");
+}
+async function checkLinkedInPosts(env:Env,grant:PublishGrant,urn:string,caption:string){
+  const author="urn:li:organization:"+grant.account.asset_id;
+  for(let start=0;start<400;start+=100){
+    const {data}=await linkedinApi(env,grant.token,"/posts?q=author&author="+encodeURIComponent(author)+"&count=100&start="+start+"&sortBy=CREATED&viewContext=AUTHOR");
+    if(!Array.isArray(data.elements))break;
+    for(const post of data.elements){
+      if(post.author!==author||post.content?.media?.id===urn||post.commentary?.trim()===caption.trim())
+        throw new HttpError(409,"Possible LinkedIn duplicate or unreliable author. Reconcile first.");
+    }
+    if(data.elements.length<100)return;
+  }
+  throw new HttpError(409,"Incomplete LinkedIn history.");
 }
 export interface DispatchHooks {uploadStarted?:(videoId:string)=>Promise<void>;beforeWrite:(stage:"upload"|"publish")=>Promise<void>;checkpoint:(preparedId:string)=>Promise<void>;receiptId:(providerId:string)=>Promise<void>}
 export async function dispatchPublishing(env:Env,grant:PublishGrant,target:PublishTarget,media:Media,hooks:DispatchHooks,preparedId:string|null=null):Promise<ProviderReceipt>{
@@ -152,13 +231,20 @@ export async function dispatchPublishing(env:Env,grant:PublishGrant,target:Publi
       await hooks.beforeWrite("publish");const result=await metaWrite(grant.token,`${asset}/photo_stories`,{photo_id:preparedId});receiptId=providerId(result.post_id||result.id);
     }else{await hooks.beforeWrite("publish");const result=await metaWrite(grant.token,`${asset}/photos`,{url:await providerMediaUrl(env,media),published:"true",caption:target.caption,alt_text_custom:target.altText});receiptId=providerId(result.post_id);}
   }else{
+    if(video){
+      if(target.isAiGenerated)throw new HttpError(409,"LinkedIn native disclosure unsupported.");
+      preparedId??=await uploadLinkedInVideo(env,grant,target,media,hooks);
+      await verifyLinkedInVideo(env,grant,preparedId,!!target.thumbnailMediaId);
+      await checkLinkedInPosts(env,grant,preparedId,target.caption);
+    }else{
     if(!preparedId){await hooks.beforeWrite("upload");const {data}=await linkedinApi(env,grant.token,"/images?action=initializeUpload",{initializeUploadRequest:{owner:`urn:li:organization:${asset}`}});const value=data.value as {uploadUrl?:string;image?:string;uploadUrlExpiresAt?:number}|undefined;
       if(!value?.uploadUrl||!value.image||!/^urn:li:image:[a-zA-Z0-9_-]+$/.test(value.image)||Number(value.uploadUrlExpiresAt)<=Date.now())throw new PublishingProviderError(false,"linkedin_upload_session_invalid");
       const url=new URL(value.uploadUrl);if(url.protocol!=="https:"||url.username||url.password||url.hostname!=="www.linkedin.com"||!url.pathname.startsWith("/dms-uploads/"))throw new PublishingProviderError(false,"linkedin_upload_origin_rejected");
       await hooks.beforeWrite("upload");let response:Response;try{response=await fetch(url,{method:"PUT",headers:{authorization:`Bearer ${grant.token}`,"content-type":media.mime},body:await mediaBytes(env,media),redirect:"manual",signal:AbortSignal.timeout(20000)});}catch{throw new PublishingProviderError(false,"linkedin_upload_uncertain");}if(!response.ok)throw new PublishingProviderError(response.status>=400&&response.status<500,"linkedin_upload_rejected",response.status);preparedId=value.image;await hooks.checkpoint(preparedId);
     }
     const image=(await linkedinApi(env,grant.token,`/images/${encodeURIComponent(preparedId)}`)).data;if(image.id!==preparedId||image.owner!==`urn:li:organization:${asset}`||image.status!=="AVAILABLE")throw new PublishingProviderError(false,"linkedin_image_not_ready_or_wrong_owner");
-    await hooks.beforeWrite("publish");const result=await linkedinApi(env,grant.token,"/posts",{author:`urn:li:organization:${asset}`,commentary:target.caption,visibility:"PUBLIC",distribution:{feedDistribution:"MAIN_FEED",targetEntities:[],thirdPartyDistributionChannels:[]},content:{media:{id:preparedId,altText:target.altText}},lifecycleState:"PUBLISHED",isReshareDisabledByAuthor:false});receiptId=result.headers.get("x-restli-id")||"";if(!/^urn:li:(share|ugcPost):\d+$/.test(receiptId))throw new PublishingProviderError(false,"linkedin_receipt_id_missing");
+    }
+    await hooks.beforeWrite("publish");const result=await linkedinApi(env,grant.token,"/posts",{author:`urn:li:organization:${asset}`,commentary:target.caption,visibility:"PUBLIC",distribution:{feedDistribution:"MAIN_FEED",targetEntities:[],thirdPartyDistributionChannels:[]},content:{media:{id:preparedId,...(video?{}:{altText:target.altText})}},lifecycleState:"PUBLISHED",isReshareDisabledByAuthor:false});receiptId=result.headers.get("x-restli-id")||"";if(!/^urn:li:(share|ugcPost):\d+$/.test(receiptId))throw new PublishingProviderError(false,"linkedin_receipt_id_missing");
   }
   await hooks.receiptId(receiptId);return reconcilePublishing(env,grant,target,media,receiptId,preparedId);
 }
@@ -185,7 +271,11 @@ export async function reconcilePublishing(env:Env,grant:PublishGrant,target:Publ
     if(!/^urn:li:(share|ugcPost):\d+$/.test(receiptId))throw new HttpError(400,"Invalid LinkedIn receipt ID.");const data=(await linkedinApi(env,grant.token,`/posts/${encodeURIComponent(receiptId)}?viewContext=AUTHOR`)).data;
     if(data.id!==receiptId||data.author!==`urn:li:organization:${account.asset_id}`||data.lifecycleState!=="PUBLISHED"||data.commentary!==target.caption)throw new HttpError(409,"LinkedIn has not confirmed this exact organization's approved post.");
     // LinkedIn's API returns an ID, not necessarily a canonical URL. Never invent one.
-    url=safeUrl(data.permalink,target.channel);if(typeof data.publishedAt==="number"&&Number.isFinite(data.publishedAt))publishedAt=new Date(data.publishedAt).toISOString();const content=data.content as {media?:{altText?:string}}|undefined;if(content?.media?.altText===target.altText)altText="verified";
+    url=safeUrl(data.permalink,target.channel);if(typeof data.publishedAt==="number"&&Number.isFinite(data.publishedAt))publishedAt=new Date(data.publishedAt).toISOString();const content=data.content as {media?:{altText?:string}}|undefined;if(video){
+      if(!publishedAt||!preparedId||(content?.media as {id?:string})?.id!==preparedId)throw new HttpError(409,"LinkedIn post video or publication time mismatch.");
+      await verifyLinkedInVideo(env,grant,preparedId,!!target.thumbnailMediaId);
+      altText="not_supported";
+    }else if(content?.media?.altText===target.altText)altText="verified";
   }else if(account.provider==="instagram"){
     providerId(receiptId);const data=await graph(grant.token,receiptId,{fields:`id,owner,caption,media_type,media_product_type,permalink,timestamp${video||isStory(target.channel)?"":",alt_text"}`});const owner=data.owner as {id?:string}|string|undefined;
     if(data.id!==receiptId||(typeof owner==="string"?owner:owner?.id)!==account.asset_id||data.media_type!==(video?"VIDEO":"IMAGE")||video&&!isStory(target.channel)&&data.media_product_type!=="REELS"||(isStory(target.channel)?data.media_product_type!=="STORY":data.caption!==target.caption||data.media_product_type==="STORY"))throw new HttpError(409,"Instagram has not verified the exact destination and approved media type/content.");
@@ -235,7 +325,7 @@ export async function reconcilePublishing(env:Env,grant:PublishGrant,target:Publ
       if(error instanceof MetaProviderError && error.providerCode!==null)disclosure.disclosureGraphCode=error.providerCode;
     }
   }
-  return {...storyIdentity,...disclosure,providerId:receiptId,url,publishedAt,verifiedAt:new Date().toISOString(),expiresAt:null,expiryState,verification:"provider_readback",method:video?(isStory(target.channel)?"separate_video_story":"organic_reel"):isStory(target.channel)?"separate_story_image_upload":"organic_single_image",mediaSha256:media?.sha256||null,altText:video?"not_supported":altText};
+  return {...(account.provider==="linkedin"&&video?{videoUrn:preparedId!,...(target.thumbnailMediaId?{thumbnailSha256:target.thumbnailSha256,thumbnailStatus:"submitted_preview_available"}:{})}:{}),...storyIdentity,...disclosure,providerId:receiptId,url,publishedAt,verifiedAt:new Date().toISOString(),expiresAt:null,expiryState,verification:"provider_readback",method:video?(account.provider==="linkedin"?"linkedin_video":isStory(target.channel)?"separate_video_story":"organic_reel"):isStory(target.channel)?"separate_story_image_upload":"organic_single_image",mediaSha256:media?.sha256||null,altText:video?"not_supported":altText};
 }
 export async function inspectStoryIds(grant:PublishGrant) {
   if(grant.channel!=="facebook_story")throw new HttpError(409,"Select a Facebook Story.");

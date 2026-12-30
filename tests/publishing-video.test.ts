@@ -606,3 +606,40 @@ test("all-writer ledger can cover only an unsupported private draft edge",async(
  assert.deepEqual(blockingGaps(gaps,false),gaps);
  assert.deepEqual(blockingGaps(gaps,true),gaps.slice(1));
 });
+
+async function linkedinFixture(t:TestContext){
+ t.mock.timers.enable({apis:["Date"],now:Date.parse("2026-12-13T04:30:00Z")});
+ const f=await fixture(t),{scoped,destinations}=f;
+ const bytes=sample(),sha256=await hexHash(bytes);
+ const {mediaId}=await scoped("social_publish_media_prepare",{mime:"video/mp4",bytes:bytes.length,sha256});
+ await scoped("social_publish_media_chunk",{mediaId,ordinal:0,base64:bytes.toString("base64")});
+ await scoped("social_publish_media_complete",{mediaId});
+ const topicDate=sydneyTime().date,thumbnailMediaId=await f.upload();
+ const draft={contentKey:"li-video",topicDate,title:"Company video",targets:[{...destinations.find(d=>d.channel==="linkedin_feed"),caption:"Approved video",altText:"Artwork",mediaId,thumbnailMediaId}]};
+ await assert.rejects(scoped("social_publish_prepare",draft),/video approval/);
+ const policy={timezone:"Australia/Sydney",startDate:topicDate,destinations,approvalBasis:"Approved synthetic LinkedIn video",routineOnly:true,paidPromotion:false,allowLinkedInVideo:true};
+ const preview=await scoped("social_publish_policy_preview",policy);
+ await scoped("social_publish_policy_set",{...policy,revision:1,enabled:true,confirmed:true,confirmation:preview.requiredConfirmation});
+ await assert.rejects(scoped("social_publish_prepare",{...draft,isAiGenerated:true}),/disclosure/);
+ const item=await scoped("social_publish_prepare",draft);
+ await f.preflight(item,"linkedin_feed");
+ return {...f,item,send:()=>f.release(item,"linkedin_feed")};
+}
+test("LinkedIn company video resumes, binds artwork, verifies post, and never reposts",async t=>{
+ const f=await linkedinFixture(t);f.options.processing=true;
+ const processing=await f.send();assert.equal(processing.state,"prepared",JSON.stringify(processing));
+ f.options.processing=false;
+ const r=await f.send();assert.equal(r.state,"published",JSON.stringify(r));
+ assert.equal(r.receipt.videoUrn,"urn:li:video:demo");
+ assert.equal(r.receipt.thumbnailStatus,"submitted_preview_available");
+ assert.equal(f.writes.find(w=>w.path.endsWith("/cover"))?.params.kind,"STILLIMAGE");
+ assert.deepEqual(f.writes.find(w=>w.params.finalizeUploadRequest)?.params.finalizeUploadRequest.uploadedPartIds,["/dms-uploads/part1","/dms-uploads/part2"]);
+ const n=f.writes.length;await f.send();assert.equal(f.writes.length,n);
+});
+for(const key of ["wrongOwner","noThumbnail","unsafeHost","duplicateVideo","wrongVideo"] as const)test("LinkedIn video holds "+key,async t=>{
+ const f=await linkedinFixture(t);f.options[key]=true;
+ const result=await f.send();
+ assert.equal(result.state,key==="wrongVideo"?"unknown":"failed");
+ assert.equal(f.writes.filter(w=>w.path==="/rest/posts").length,key==="wrongVideo"?1:0);
+ if(key==="wrongVideo")await assert.rejects(f.send(),/uncertain/);
+});
