@@ -136,7 +136,7 @@ async function finishSignInIfMatched(
     }
     const providerError = url.searchParams.get("error");
     if (providerError) {
-      throw new HttpError(400, `Sign-in was not completed: ${providerError}.`);
+      throw new HttpError(400, "Sign-in was not completed.");
     }
     const code = url.searchParams.get("code");
     if (!code) throw new HttpError(400, "Sign-in callback is missing its authorization code.");
@@ -192,7 +192,7 @@ async function finishSignInIfMatched(
     response.headers.append("set-cookie", await oauthBrowserCookie(state, true));
     return response;
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Sign-in failed.";
+    const message = "Please try signing in again. If this continues, contact support.";
     return new Response(signInResultPage(message, provider), {
       status: error instanceof HttpError ? error.status : 500,
       headers: {

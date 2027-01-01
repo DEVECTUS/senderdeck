@@ -28,7 +28,7 @@ export async function handleOAuthRoute(request: Request, env: Env): Promise<Resp
       ? await startOAuth(request, env, provider)
       : await finishOAuth(request, env, provider);
   } catch (error) {
-    const message = error instanceof Error ? error.message : "OAuth failed.";
+    const message = "Could not connect this mailbox. Try again or contact support.";
     return new Response(oauthResultPage(false, message, provider), {
       status: error instanceof HttpError ? error.status : 500,
       headers: {
@@ -83,7 +83,7 @@ async function startOAuth(request: Request, env: Env, provider: Provider): Promi
 async function finishOAuth(request: Request, env: Env, provider: Provider): Promise<Response> {
   const url = new URL(request.url);
   const error = url.searchParams.get("error");
-  if (error) throw new HttpError(400, `Authorization was not completed: ${error}.`);
+  if (error) throw new HttpError(400, "Authorization was not completed.");
   const code = url.searchParams.get("code");
   const state = url.searchParams.get("state");
   if (!code || !state) throw new HttpError(400, "OAuth callback is missing code or state.");
@@ -232,14 +232,9 @@ export async function exchangeCode(
     refresh_token?: string;
     expires_in?: number;
     scope?: string;
-    error?: string;
-    error_description?: string;
   };
   if (!response.ok || !data.access_token) {
-    throw new HttpError(
-      400,
-      `Token exchange failed: ${data.error_description ?? data.error ?? response.status}.`,
-    );
+    throw new HttpError(400, "Provider authorization failed.");
   }
   return {
     accessToken: data.access_token,

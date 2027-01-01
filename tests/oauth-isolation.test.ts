@@ -167,3 +167,41 @@ test("MCP consent identifies and escapes the registered requesting app", async t
   assert.match(html, /&lt;script&gt;fake&lt;\/script&gt; Claude/);
   assert.doesNotMatch(html, /<script>fake<\/script>/);
 });
+
+for (const provider of ["google", "microsoft"] as const) {
+  for (const flow of ["signin", "connect"] as const) {
+    test(provider + " " + flow + " keeps callback and upstream errors private", async t => {
+      const f = fixture();
+      t.after(() => f.sql.close());
+      const owner = await session(f);
+      const route = flow === "signin" ? handleIdentityAuthRoute : handleOAuthRoute;
+      const path = flow === "signin" ? "auth" : "oauth";
+      const marker = "synthetic-private-detail";
+      let calls = 0;
+      t.mock.method(globalThis, "fetch", async () => {
+        calls++;
+        if (calls === 2) throw new Error(marker);
+        return Response.json({ error: marker, error_description: marker }, { status: 400 });
+      });
+      for (const reason of ["callback", "exchange", "transport"]) {
+        const start = await route(new Request(origin + "/" + path + "/" + provider + "/start", {
+          headers: { cookie: owner },
+        }), f.env);
+        const redirect = new URL(start!.headers.get("location")!);
+        const callback = new URL("/oauth/" + provider + "/callback", origin);
+        callback.searchParams.set("state", redirect.searchParams.get("state")!);
+        callback.searchParams.set(reason === "callback" ? "error" : "code", marker);
+        const cookie = owner + "; " + start!.headers.get("set-cookie")!.split(";")[0];
+        const response = await route(new Request(callback, { headers: { cookie } }), f.env);
+        assert.equal(response?.status, reason === "transport" ? 500 : 400);
+        assert.equal(response?.headers.get("cache-control"), "no-store");
+        const body = await response!.text();
+        assert.match(body, /contact support/);
+        assert.ok(!body.includes(marker));
+        assert.ok(!JSON.stringify([...response!.headers]).includes(marker));
+      }
+      assert.equal(calls, 2);
+      assert.equal(f.sql.prepare("SELECT COUNT(*) AS n FROM email_accounts").get()?.n, 0);
+    });
+  }
+}
