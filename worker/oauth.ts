@@ -106,6 +106,9 @@ async function finishOAuth(request: Request, env: Env, provider: Provider): Prom
   if (!stored || stored.expires_at < Date.now()) {
     throw new HttpError(400, "OAuth state is invalid or expired. Start the connection again.");
   }
+  if (stored.redirect_uri !== url.origin + url.pathname) {
+    throw new HttpError(403, "Authorization callback does not match the original request.");
+  }
   if (await requireUserId(request, env) !== stored.user_id) {
     throw new HttpError(403, "The signed-in account changed. Start the connection again.");
   }

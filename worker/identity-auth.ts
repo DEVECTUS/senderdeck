@@ -131,6 +131,9 @@ async function finishSignInIfMatched(
 
   try {
     await requireOAuthBrowser(request, state);
+    if (stored.redirect_uri !== url.origin + url.pathname) {
+      throw new HttpError(403, "Authorization callback does not match the original request.");
+    }
     if (stored.expires_at < Date.now()) {
       throw new HttpError(400, "Sign-in expired. Start again.");
     }

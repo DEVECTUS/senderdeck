@@ -103,6 +103,11 @@ for (const provider of ["google", "microsoft"] as const) {
       }
       assert.equal(calls.length, 0);
       const goodCookie = `${owner}; ${cookie.split(";")[0]}`;
+      for (const otherOrigin of ["https://uat.example", "https://senderdeck.example:8443", "http://senderdeck.example"]) {
+        const mismatch = new Request(callback.replace(origin, otherOrigin), { headers: { cookie: goodCookie } });
+        assert.equal((await route(mismatch, f.env))?.status, 403);
+      }
+      assert.equal(calls.length, 0);
       if (flow === "connect") {
         const other = await session(f, "other");
         assert.equal((await route(new Request(callback, { headers: { cookie: `${other}; ${cookie.split(";")[0]}` } }), f.env))?.status, 403);
